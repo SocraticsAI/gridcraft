@@ -2178,6 +2178,9 @@ dependencies = [
 [[package]]
 name = "gridcraft-pdf"
 version = "0.19.1"
+dependencies = [
+ "gridcraft-core",
+]
 
 [[package]]
 name = "gridcraft-sandbox"
