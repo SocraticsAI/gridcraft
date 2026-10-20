@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
