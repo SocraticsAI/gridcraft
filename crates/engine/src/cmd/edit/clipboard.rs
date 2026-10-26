@@ -151,6 +151,7 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
     dst.spill_ranges.retain(|c, _| !block.contains(*c));
     dst.comments.retain(|c, _| !block.contains(*c));
     dst.hyperlinks.retain(|c, _| !block.contains(*c));
+    dst.sources.retain(|c, _| !block.contains(*c));
     super::super::data::remove_validation_cells(&mut dst.validations, &[block]);
     dst.merges.retain(|m| !m.intersects(&block));
     if across {
@@ -200,6 +201,11 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
     for (c, link) in &src.hyperlinks {
         if let Some(to) = moved(*c) {
             dst.hyperlinks.insert(to, link.clone());
+        }
+    }
+    for (c, l) in src.sources.iter() {
+        if let Some(to) = moved(*c) {
+            dst.sources.insert(to, l.clone());
         }
     }
     let packed_rules = pack_validations(src, &sorted, &shifts, across);

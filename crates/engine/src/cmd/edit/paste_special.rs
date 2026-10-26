@@ -79,10 +79,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
+        let mut moved_sources = std::collections::BTreeMap::new();
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
+            // Links move with their values: none is left on the cut cells.
+            moved_sources = source.sources.iter().filter(|(c, _)| src.contains(**c)).map(|(c, l)| (*c, l.clone())).collect();
+            source.sources.retain(|c, _| !src.contains(*c));
             let taken = source.take_cells(src);
             // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
             // with the block: the destination is written from the clipboard snapshot taken
@@ -105,6 +109,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let mut held: std::collections::BTreeSet<(u32, u32)> = src_sheet.cells.iter_range(src).map(|(c, _)| offset(c)).collect();
             let side =
                 src_sheet.spill.keys().chain(src_sheet.cell_pictures.keys()).chain(src_sheet.comments.keys()).chain(src_sheet.hyperlinks.keys());
+            let side = side.chain(src_sheet.sources.keys()).chain(moved_sources.keys());
             held.extend(side.chain(moved_formulas.keys()).chain(moved_pictures.keys()).filter(|c| src.contains(**c)).map(|c| offset(*c)));
             held
         };
@@ -117,6 +122,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let held =
                 cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
                     sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                        .chain(sh.sources.keys().copied().filter(|c| pasted.contains(*c)))
                 });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
@@ -146,6 +152,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     let src_cell = if cut_move { moved_formulas.get(&sc).cloned() } else { src_sheet.cell(sc).cloned() };
                     let src_val = src_sheet.value(sc);
                     let src_picture = if cut_move { moved_pictures.get(&sc) } else { src_sheet.cell_pictures.get(&sc) }.cloned();
+                    let src_source = if cut_move { moved_sources.get(&sc) } else { src_sheet.sources.get(&sc) }.cloned();
                     if skip_blanks
                         && src_picture.is_none()
                         && src_val.is_empty()
@@ -328,6 +335,28 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                     if let Some(picture) = new_picture {
                         cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
+                    }
+                    // A pasted value brings its source link; a pasted reference (Paste Link) or
+                    // a value combined with what was there (an operation) has none.
+                    if matches!(
+                        what,
+                        What::All
+                            | What::AllExceptBorders
+                            | What::Formulas
+                            | What::FormulasAndNumberFormats
+                            | What::Values
+                            | What::ValuesAndNumberFormats
+                    ) {
+                        let kept = if link || op != "none" { None } else { src_source };
+                        let sh = cx.sheet_mut(dest_sheet)?;
+                        match kept {
+                            Some(l) => {
+                                sh.sources.insert(dest, l);
+                            }
+                            None => {
+                                sh.sources.remove(&dest);
+                            }
+                        }
                     }
                     cx.touch(dest_sheet, dest);
                 }
