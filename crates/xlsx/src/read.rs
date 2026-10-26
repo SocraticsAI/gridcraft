@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 //! Reading the workbook part and everything hanging off it.
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,9 @@ pub struct Ctx<'a> {
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
+    /// Cell source-link parts read into the model (normalized names), which the pass-through
+    /// leaves out without reading them again.
+    pub sources_parts: Vec<String>,
 }
 
 impl Ctx<'_> {
@@ -267,6 +271,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         shared_formula_bytes: 0,
         known_function,
         python: Default::default(),
+        sources_parts: vec![],
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
@@ -463,6 +468,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
+    crate::sources::read(&mut cx, &wb_rels, &mut wb);
     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);
