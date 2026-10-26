@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 //! The command registry. Ids follow Excel's ribbon (`home.bold`, `insert.chart`,
 //! `data.sortAscending`) plus primitive editing commands (`cell.set`, `selection.set`).
 
@@ -21,6 +22,7 @@ pub mod review;
 pub mod sheet;
 pub mod slicer;
 pub mod solver;
+pub mod source;
 pub mod spelling;
 pub mod stash;
 pub mod view;
@@ -183,6 +185,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(forecast::specs());
         v.extend(analysis::specs());
         v.extend(print::specs());
+        v.extend(source::specs());
         v
     })
 }
@@ -424,6 +427,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(log) = d.edits.as_mut() {
         log.extend(edits);
     }
+    drop_overwritten_sources(&d.wb, &mut wb);
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
     }
@@ -454,6 +458,37 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
 /// The most cells a dry run's touch log keeps; a footprint whose log is full may be missing writes
 /// that kept a cell's value, so a shift is refused then.
 pub(crate) const TOUCH_LOG_LIMIT: usize = 1_000_000;
+
+/// Typing over a linked cell drops its link: the value is no longer the sourced one. Whatever
+/// command made the edit (typing, AutoSum, Text to Columns, Replace, a fill…), a link that sits at
+/// the same address, unchanged, before and after it goes when that cell's value or formula
+/// changed. A link the edit moved (paste, cut, sort, inserted or deleted cells) or set is new at
+/// its address and stays, so does one on a cell given the value it already had. Undo brings a
+/// dropped link back with the rest of the workbook. Sheets are matched by name, like
+/// [`check_protection`]; the work is per link, and none at all when no sheet had any.
+fn drop_overwritten_sources(old: &Workbook, new: &mut Workbook) {
+    for sh in old.sheets.iter().filter(|sh| !sh.sources.is_empty()) {
+        let Some(i) = new.sheet_index(&sh.name) else { continue };
+        let Some(after) = new.sheets.get(i) else { continue };
+        if std::sync::Arc::ptr_eq(sh, after) || after.sources.is_empty() {
+            continue;
+        }
+        let stale: Vec<CellRef> = sh
+            .sources
+            .iter()
+            .filter(|&(c, link)| after.sources.get(c) == Some(link) && !same_content(sh.cell(*c), after.cell(*c)))
+            .map(|(c, _)| *c)
+            .collect();
+        if stale.is_empty() {
+            continue;
+        }
+        if let Some(shm) = new.sheet_mut(i) {
+            for c in &stale {
+                shm.sources.remove(c);
+            }
+        }
+    }
+}
 
 /// Excel's message for an edit of a locked cell on a protected sheet.
 pub(crate) const PROTECTED: &str = "The cell or chart you're trying to change is on a protected sheet.";
