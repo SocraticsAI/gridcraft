@@ -295,7 +295,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             // theirs, as they keep their contents.
             if matches!(what, "all" | "contents" | "sources") {
                 let skip = cx.wb.sheet(sheet).map(|sh| filtered_rows(sh, whole)).unwrap_or_default();
-                cx.sheet_mut(sheet)?.sources.retain(|c, _| !whole.contains(*c) || skip.contains(&c.row));
+                cx.sheet_mut(sheet)?.remove_sources_in(whole, |c| !skip.contains(&c.row));
             }
             if what == "sources" {
                 continue;
