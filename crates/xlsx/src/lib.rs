@@ -200,17 +200,30 @@ impl XlsxKind {
 /// with the default [`FunctionInfo`].
 pub fn write_xlsx(wb: &Workbook) -> Result<Vec<u8>, IoError> {
     let kind = if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook };
-    write::write_xlsx(wb, kind, FunctionInfo::default())
+    write::write_xlsx(wb, kind, FunctionInfo::default(), WriteOptions::default())
 }
 
 /// Writes a workbook as the given member of the `.xlsx` family, with the default [`FunctionInfo`].
 pub fn write_xlsx_as(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
-    write::write_xlsx(wb, kind, FunctionInfo::default())
+    write::write_xlsx(wb, kind, FunctionInfo::default(), WriteOptions::default())
 }
 
 /// [`write_xlsx_as`] with the function library's facts.
 pub fn write_xlsx_with(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
-    write::write_xlsx(wb, kind, functions)
+    write::write_xlsx(wb, kind, functions, WriteOptions::default())
+}
+
+/// What a save leaves out of the package. The default leaves out nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Leave out the cell source links (`Sheet::sources`), which name the folders and files the
+    /// figures came from: for a copy to share outside.
+    pub omit_sources: bool,
+}
+
+/// [`write_xlsx_with`], with what to leave out.
+pub fn write_xlsx_with_options(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo, options: WriteOptions) -> Result<Vec<u8>, IoError> {
+    write::write_xlsx(wb, kind, functions, options)
 }
 
 /// Writes a workbook as the given member of the `.xlsx` family for the file `book_name` (a bare
@@ -221,7 +234,18 @@ pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: &str) -> Resul
 
 /// Writes a workbook with caller-supplied function facts and file name.
 pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: &str, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
-    write::write_xlsx_named_with(wb, kind, Some(book_name), functions)
+    write::write_xlsx_named_with(wb, kind, Some(book_name), functions, WriteOptions::default())
+}
+
+/// [`write_xlsx_named_with`], with what to leave out.
+pub fn write_xlsx_named_with_options(
+    wb: &Workbook,
+    kind: XlsxKind,
+    book_name: &str,
+    functions: FunctionInfo,
+    options: WriteOptions,
+) -> Result<Vec<u8>, IoError> {
+    write::write_xlsx_named_with(wb, kind, Some(book_name), functions, options)
 }
 
 /// CSV import options.
