@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! GridCraft data kept in hidden workbook-scope defined names, so that it travels inside the xlsx
 //! file.
 //!
