@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the Source Inspector's tint (none in Page Layout view). See MODIFICATIONS.md.
 //! Page Layout view (View › Workbook Views › Page Layout): the sheet drawn as printed pages on a
 //! desk, with rulers, margins, headers and footers.
 //!

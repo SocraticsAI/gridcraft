@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the Source Inspector (cell source markers, the active linked cell's tint, the source tooltip). See MODIFICATIONS.md.
 use super::Trace;
 use super::cursor::update_cursor;
 use super::editor::{in_cell_editor, list_picker, validation_arrow};
