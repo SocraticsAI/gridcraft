@@ -1,7 +1,7 @@
 // Added by Socratics, 2026. See MODIFICATIONS.md.
 //! Cell source links: which document each hard-coded value came from (see
 //! `gridcraft_model::SourceLink`). A host that fills cells from its documents writes the values,
-//! then their links (`source.set`); typing over a cell drops its link. A formula cell, or one a formula spills
+//! then their links (`source.set`); typing over a cell drops its link. A formula or Python cell, or one a formula spills
 //! into, takes none.
 
 use gridcraft_core::{CellRef, RangeRef};
@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Cell Sources",
             [],
             None,
-            "{sheet?, range: \"A1:C3\", links: [[{file, locator} | null]] (one row per range row; null removes a link; file is a relative path; a formula cell, or one a formula spills into, takes none)} → {linked}",
+            "{sheet?, range: \"A1:C3\", links: [[{file, locator} | null]] (one row per range row; null removes a link; file is a relative path; a formula or Python cell, or one a formula spills into, takes none)} → {linked}",
             has_doc,
             set_links
         ),
@@ -89,8 +89,14 @@ fn set_links(s: &mut Session, p: &Json) -> Result<Json> {
     // dynamic-array or array formula spills into holds that formula's result, not a value of its
     // own, so it takes none either.
     if let Some(sh) = s.doc()?.wb.sheet(sheet) {
-        if let Some((at, _)) = parsed.iter().find(|(at, l)| l.is_some() && sh.cell(*at).is_some_and(|c| c.formula.is_some())) {
-            return Err(bad("source.set", format!("{}: a formula has no source of its own; link the values it uses", at.a1())));
+        // A Python cell's value comes from its code, as a formula's does.
+        let computed = parsed
+            .iter()
+            .filter(|(_, l)| l.is_some())
+            .find_map(|(at, _)| sh.cell(*at).filter(|c| c.formula.is_some() || c.py.is_some()).map(|c| (*at, c.py.is_some())));
+        if let Some((at, python)) = computed {
+            let what = if python { "a Python cell" } else { "a formula" };
+            return Err(bad("source.set", format!("{}: {what} has no source of its own; link the values it uses", at.a1())));
         }
         let spills: Vec<(CellRef, RangeRef)> = sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&range)).map(|(a, r)| (*a, *r)).collect();
         if !spills.is_empty()
@@ -301,6 +307,20 @@ mod tests {
         s.execute("range.setValues", json!({"range": "A3", "values": [[7]]})).unwrap();
         s.execute("source.set", json!({"range": "A3", "links": [[link_json("a3")]]})).unwrap();
         assert_eq!(locator(&s, "A3").as_deref(), Some("a3"));
+    }
+
+    #[test]
+    fn a_python_cell_cannot_be_linked() {
+        let mut s = s();
+        s.execute("python.set", json!({"cell": "A1", "code": "1 + 1"})).unwrap();
+        let err = s.execute("source.set", json!({"range": "A1", "links": [[link_json("a1")]]})).unwrap_err().to_string();
+        assert!(err.contains("A1") && err.contains("Python"), "{err}");
+        assert_eq!(link_count(&s, "Sheet1"), 0);
+        // A linked number made a Python cell loses its link (a type-over).
+        s.execute("range.setValues", json!({"range": "B1", "values": [[2]]})).unwrap();
+        s.execute("source.set", json!({"range": "B1", "links": [[link_json("b1")]]})).unwrap();
+        s.execute("python.set", json!({"cell": "B1", "code": "2"})).unwrap();
+        assert_eq!(locator(&s, "B1"), None);
     }
 
     #[test]

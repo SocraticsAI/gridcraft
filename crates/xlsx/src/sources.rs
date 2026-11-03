@@ -163,9 +163,12 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel], wb: &mut Workbook) {
                     }
                     let Some(cell) = l.attr("ref").and_then(CellRef::parse).filter(CellRef::is_valid) else { continue };
                     let Some(locator) = l.attr("locator").map(decode_xstring).filter(|s| !s.trim().is_empty()) else { continue };
-                    // As `source.set`: a formula's value, or one an array formula fills in, has no
-                    // source of its own.
-                    if sheet.cell(cell).is_some_and(|c| c.formula.is_some()) || arrays.iter().any(|r| r.contains(cell)) {
+                    // As `source.set`: a formula's or Python cell's value, or one an array formula or
+                    // a Python result fills in, has no source of its own.
+                    if sheet.cell(cell).is_some_and(|c| c.formula.is_some() || c.py.is_some())
+                        || arrays.iter().any(|r| r.contains(cell))
+                        || sheet.spill_ranges.values().any(|r| r.contains(cell))
+                    {
                         computed += 1;
                         continue;
                     }
