@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Macros: typed command lists that run as one undo step. See [`crate::macros`] for the model,
 //! tokens, runner, debugger, recorder and policy. Automate scripts (`automate.*`) are a separate,
 //! older feature with their own storage; these commands neither read nor change it. A recording
@@ -137,7 +138,8 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 /// The refusal of a name that a macro kept in a newer format has.
 fn taken_by_kept(name: &str) -> String {
     format!(
-        "A macro called '{name}' made by a newer version of GridCraft is kept in this workbook; this version can't change it. Choose another name."
+        "A macro called '{name}' made by a newer version of {} is kept in this workbook; this version can't change it. Choose another name.",
+        gridcraft_core::brand::name()
     )
 }
 

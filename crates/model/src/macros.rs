@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! GridCraft macros: typed, declarative command lists that run as one undo step. They are not VBA:
 //! a VBA project in a file is carried through unchanged (`Workbook::vba_project`) and never run.
 
@@ -288,7 +289,10 @@ impl FromIterator<Macro> for Macros {
 /// doesn't know, and a save would then write the rest back as if it were the whole macro.
 pub fn check_version(v: u64) -> Result<(), String> {
     if v > u64::from(MACRO_VERSION) {
-        return Err(format!("This macro was made by a newer version of GridCraft (macro format {v}); this version reads format {MACRO_VERSION}."));
+        return Err(format!(
+            "This macro was made by a newer version of {} (macro format {v}); this version reads format {MACRO_VERSION}.",
+            gridcraft_core::brand::name()
+        ));
     }
     Ok(())
 }

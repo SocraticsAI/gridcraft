@@ -12,11 +12,11 @@ carries a notice on its first line.
    the default note author, `docProps/app.xml`'s `<Application>`, pivot `refreshedBy`, the PDF creator and
    producer, the File › Account product name, the comment on the hidden names GridCraft keeps its data in,
    and several messages read it instead of a fixed "GridCraft". Files: `crates/core` (the new
-   `src/brand.rs`, `src/lib.rs`, `tests/brand.rs`), `crates/engine` (`src/cmd/{extra,file,formulas,spelling,stash}.rs`,
-   `src/cmd/solver/reports.rs`, `src/cmd/whatif/scenarios.rs`, `src/io.rs`, `src/lib.rs`, `src/tests.rs`, the
-   new `tests/host_brand.rs`), `crates/pdf` (`Cargo.toml`, `src/lib.rs`), `crates/ui-egui`
+   `src/brand.rs`, `src/lib.rs`, `tests/brand.rs`), `crates/engine` (`src/cmd/{extra,file,formulas,macros,sheet,spelling,stash}.rs`,
+   `src/cmd/solver/reports.rs`, `src/cmd/whatif/scenarios.rs`, `src/macros/mod.rs`, `src/io.rs`, `src/lib.rs`,
+   `src/tests.rs`, the new `tests/host_brand.rs`), `crates/model` (`src/macros.rs`), `crates/pdf` (`Cargo.toml`, `src/lib.rs`), `crates/ui-egui`
    (`src/{backstage,dialogs,formula_bar}.rs`, `src/app/{commands,editing,files,prefs}.rs`,
-   `src/backstage/options.rs`, `src/dialogs/{about,macros,show}.rs`, `src/grid/{interact,menus}.rs`,
+   `src/backstage/options.rs`, `src/dialogs/{about,show}.rs`, `src/grid/{interact,menus}.rs`, `src/macro_ui.rs`,
    `src/ribbon/automate.rs`) and `crates/xlsx` (`src/pivot/write.rs`, `src/write.rs`, `src/xls.rs`,
    `src/xls/formula.rs`). The new `gridcraft-pdf` →
    `gridcraft-core` dependency is two crates inside layer L0, so `xtask/src/layers.rs` lists it in
@@ -32,7 +32,7 @@ carries a notice on its first line.
 3. **Cell source links** (2026). A sheet keeps a source link per cell (`Sheet::sources`: the file a
    hard-coded value came from and where in it), set by the host with the new commands `source.set`,
    `source.get`, `source.clear` and `source.clearAll` (every sheet, one undo step), and Clear Sources in the
-   ribbon (`edit.clearSources`). Only values take links: `source.set` refuses a formula cell, a cell inside
+   ribbon (`edit.clearSources`). Only values take links: `source.set` refuses a formula or Python cell, a cell inside
    a spill range (a dynamic-array or legacy array formula's result, e.g. `A2` under `=SEQUENCE(3)` in
    `A1`), and a `file` that isn't a plain relative path inside the folder (`SourceLink::relative_path`: no
    absolute path, drive letter, UNC share or backslash, URL scheme, `.`/`..` or empty segment, or control
@@ -44,8 +44,8 @@ carries a notice on its first line.
    its name, so an edit that leaves links alone costs nothing however many there are. They are saved in the
    `.xlsx` as a custom XML part (namespace `urn:socratics:sources:2`), grouped by file: per sheet, one
    `<file path>` per file holding a `<link ref locator>` per cell; unknown attributes are ignored. Reading
-   drops (and counts in a warning) links whose file isn't a relative path, links on a formula cell or a cell
-   inside an array formula's range in the file (what `source.set` refuses), and links past 2,000,000.
+   drops (and counts in a warning) links whose file isn't a relative path, links on a formula or Python cell or a cell
+   inside an array formula's range or a Python result's spill in the file (what `source.set` refuses), and links past 2,000,000.
    `gridcraft_xlsx::WriteOptions { omit_sources }` (`io::save_bytes_with`) saves an `.xlsx` or `.json` copy
    without links, which name internal folders and files and which Excel keeps on its own saves. A host that
    opens what a link names must still resolve it against its own root and refuse anything that leaves it.
@@ -64,7 +64,7 @@ carries a notice on its first line.
    `UiRequest::SourceClick` (a new variant: an exhaustive `match` on `UiRequest` needs an arm),
    `Services::source_click`, `Ctx::sources_moved`, `UiState::source_inspector` and `GridState::source_tip` are new public items or fields, so struct literals built outside their constructors need
    them. Files: `crates/model` (`src/{lib,sheet}.rs`, the new `src/source_link.rs`), `crates/engine`
-   (`src/{cmd,io,lib}.rs`, the new `src/source_state.rs`, `src/cmd/{edit,format,sheet}.rs`,
+   (`src/{cmd,io,lib}.rs`, `src/macros/run.rs` (a macro step's `SourceClick` is ignored), the new `src/source_state.rs`, `src/cmd/{edit,format,sheet}.rs`,
    `src/cmd/data/{sort,tools}.rs`, `src/cmd/edit/{clipboard,paste_special}.rs`, `src/cmd/insert/table.rs`, the
    new `src/cmd/source.rs`, `tests/it/command_sequence_fuzz.rs`, which checks every link stays on the value it
    was set on), `crates/xlsx` (`src/{lib,read,sheet_read,write}.rs`, `src/passthrough/{read,write}.rs`, the new
@@ -72,7 +72,7 @@ carries a notice on its first line.
    `src/app/commands.rs`, `src/grid/{interact,quadrant,show}.rs`, `src/ribbon/home.rs`, `src/i18n/*.rs`
    (`ja.rs` is the master list), the new `src/source_marks.rs` and `tests/source_links.rs`). Not
    proposed upstream.
-4. **Streamed rows and the XML element limit** (2026). GridCraft v0.13.0 refuses a part whose tree would hold
+4. **Streamed rows and the XML element limit** (2026). GridCraft (still at v0.16.0) refuses a part whose tree would hold
    more than 1,000,000 elements (`MAX_XML_NODES`), but counted every element of the rows it streams out of the
    tree too, so a worksheet of more than about 500,000 cells read as damaged and lost every row after the
    limit. A streamed element now takes its elements out of the count; one row that large is still refused.

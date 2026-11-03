@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Automate › Macros in the window: recording (with "Recording · 7 steps" and Stop in the status
 //! bar), running a macro and answering its questions (approve it, make room for its output), the
 //! Macros dialog (macros, Automate scripts and a file's VBA project), Macro Options, the Record
