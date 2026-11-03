@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! GridCraft macros: typed, declarative command lists, not VBA. The model is plain data in
 //! `gridcraft_model::Macro`; this module reads and writes it and keeps it within its limits.
 //!
@@ -105,9 +106,10 @@ pub fn check_room(wb: &Workbook) -> Result<(), String> {
     Err(match wb.macros_unread.len() {
         0 => format!("A workbook can hold at most {max} macros."),
         kept => format!(
-            "A workbook can hold at most {max} macros, and {kept} of the {} in this one {} made by a newer version of GridCraft and kept unchanged.",
+            "A workbook can hold at most {max} macros, and {kept} of the {} in this one {} made by a newer version of {} and kept unchanged.",
             count(wb),
-            if kept == 1 { "was" } else { "were" }
+            if kept == 1 { "was" } else { "were" },
+            gridcraft_core::brand::name()
         ),
     })
 }
@@ -320,10 +322,11 @@ pub fn load(wb: &mut Workbook) -> Vec<String> {
     if !unread.is_empty() {
         let one = unread.len() == 1;
         warnings.push(format!(
-            "{} macro{} in the workbook {} made by a newer version of GridCraft: this version can't show or run {}, and saving keeps {} unchanged.",
+            "{} macro{} in the workbook {} made by a newer version of {}: this version can't show or run {}, and saving keeps {} unchanged.",
             unread.len(),
             if one { "" } else { "s" },
             if one { "was" } else { "were" },
+            gridcraft_core::brand::name(),
             if one { "it" } else { "them" },
             if one { "it" } else { "them" },
         ));
@@ -480,7 +483,7 @@ pub fn check_new_name(wb: &Workbook, name: &str) -> Result<String, String> {
         return Err(format!("A macro called “{name}” already exists. Choose another name."));
     }
     if let Some(kept) = kept_name(wb, name) {
-        return Err(format!("A macro called “{kept}” is kept from a newer version of GridCraft. Choose another name."));
+        return Err(format!("A macro called “{kept}” is kept from a newer version of {}. Choose another name.", gridcraft_core::brand::name()));
     }
     Ok(name.to_string())
 }

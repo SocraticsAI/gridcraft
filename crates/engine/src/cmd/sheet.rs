@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: cell source links; product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Worksheets and structure: insert/delete rows, columns and cells; sheet tabs.
 
 use std::sync::Arc;
@@ -305,7 +305,10 @@ fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u
     if let Some(u) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) {
         let last = if axis == Axis::Rows { u.end.row } else { u.end.col };
         if last >= at && last as u64 + count as u64 >= limit as u64 {
-            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
+            return Err(EngineError::Other(format!(
+                "To prevent possible loss of data, {} cannot shift nonblank cells off of the worksheet.",
+                gridcraft_core::brand::name()
+            )));
         }
     }
     Ok(())
@@ -535,7 +538,10 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
             RangeRef::new(CellRef::new(r.start.row.max(MAX_ROWS.saturating_sub(r.height())), r.start.col), CellRef::new(MAX_ROWS - 1, r.end.col))
         };
         if sh.cells.iter_range(doomed).any(|(_, x)| x.has_content()) {
-            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
+            return Err(EngineError::Other(format!(
+                "To prevent possible loss of data, {} cannot shift nonblank cells off of the worksheet.",
+                gridcraft_core::brand::name()
+            )));
         }
     }
     let right = shift == "right";
