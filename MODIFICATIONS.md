@@ -24,11 +24,15 @@ carries a notice on its first line.
    (and so `cargo xtask ci`) fails. Not proposed upstream.
 2. **Automate switch for the host** (2026). `Chrome` gains an `automate` field, on by default. An embedding
    host can turn it off to hide the ribbon's Automate tab and refuse its dialogs (Macros, Command Palette,
-   Agent Control, Action Journal, About), however they are reached: Alt+F8, the VBA notice's link,
-   `ui.ribbonTab`. Files: `crates/ui-egui` (`src/{lib,ribbon,services}.rs`, `src/app/{commands,files}.rs`,
-   the new `tests/host_automate.rs`, and `tests/it/host_chrome.rs`, whose `Chrome` literals take the new
-   field from the default) and `apps/gridcraft-web/src/web.rs` (its `?chrome=none` literal does the same, for
-   this field and `sources`). Not proposed upstream yet.
+   Agent Control, Action Journal, About, and — from v0.16.0 — Record Macro and the macro editor), however
+   they are reached: Alt+F8, the Alt W M R keytip, the Automate tab's own buttons, the VBA notice's link,
+   `ui.ribbonTab`. The switch also stops Ctrl+Shift+letter from running a workbook's macro
+   (`macro_ui::run_shortcut`): the letter comes from the file, so a received workbook could otherwise reach
+   the approval prompt in a window whose user was never offered macros. Files: `crates/ui-egui`
+   (`src/{lib,macro_ui,ribbon,services}.rs`, `src/app/{commands,files}.rs`, the new `tests/host_automate.rs`,
+   which takes `AUTOMATE_DIALOGS` from the crate rather than copying it, and `tests/it/host_chrome.rs`, whose
+   `Chrome` literals take the new field from the default) and `apps/gridcraft-web/src/web.rs` (its
+   `?chrome=none` literal does the same, for this field and `sources`). Not proposed upstream yet.
 3. **Cell source links** (2026). A sheet keeps a source link per cell (`Sheet::sources`: the file a
    hard-coded value came from and where in it), set by the host with the new commands `source.set`,
    `source.get`, `source.clear` and `source.clearAll` (every sheet, one undo step), and Clear Sources in the

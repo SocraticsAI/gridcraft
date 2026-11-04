@@ -289,7 +289,14 @@ pub fn shortcut_macro(app: &SheetApp, key: egui::Key) -> Option<String> {
 }
 
 /// Ctrl+Shift+letter on the grid: runs the macro with that shortcut. True when one ran.
+///
+/// A host that turned off automation ([`Chrome::automate`]) runs none: the shortcut comes from the
+/// workbook, so a received file could otherwise take a letter the app itself does not use and reach the
+/// approval prompt, in a window whose user was never offered macros at all.
 pub fn run_shortcut(app: &mut SheetApp, key: egui::Key) -> bool {
+    if !app.chrome.automate {
+        return false;
+    }
     let Some(name) = shortcut_macro(app, key) else { return false };
     run_macro(app, &name);
     true
