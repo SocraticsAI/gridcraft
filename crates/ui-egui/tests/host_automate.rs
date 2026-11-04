@@ -2,10 +2,9 @@
 //! A host that doesn't offer GridCraft's automation can turn off the Automate tab and its dialogs.
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Chrome, Services, SheetApp};
+// The gate's own list, never a copy of it: a copy here would pass while a dialog was missing from the gate.
+use gridcraft_ui_egui::{AUTOMATE_DIALOGS, Chrome, Services, SheetApp};
 use serde_json::json;
-
-const AUTOMATE_DIALOGS: [&str; 5] = ["macros", "commandSearch", "agents", "journal", "about"];
 
 fn app(chrome: Chrome) -> SheetApp {
     let mut session = Session::new();
@@ -45,4 +44,27 @@ fn without_automate_its_dialogs_never_open() {
     }
     app.open_dialog("goTo", json!({}));
     assert!(app.dialog.is_some(), "other dialogs still open");
+}
+
+#[test]
+fn the_macro_authoring_dialogs_are_gated_with_the_rest() {
+    // Alt W M R opens Record Macro and the Automate tab opens the editor: both write macros into the workbook.
+    for name in ["recordMacro", "macroEditor"] {
+        assert!(AUTOMATE_DIALOGS.contains(&name), "{name} is gated by Chrome::automate");
+        let mut app = app(Chrome { automate: false, ..Chrome::default() });
+        app.open_dialog(name, json!({}));
+        assert!(app.dialog.is_none(), "{name} stays closed without automate");
+    }
+}
+
+#[test]
+fn without_automate_a_workbooks_macro_shortcut_runs_nothing() {
+    let shortcut = |automate: bool| {
+        let mut app = app(Chrome { automate, ..Chrome::default() });
+        let m = gridcraft_engine::model::Macro { name: "Stamp".into(), shortcut: Some("Ctrl+Shift+M".into()), steps: vec![], ..Default::default() };
+        std::sync::Arc::make_mut(&mut app.session.active_mut().unwrap().wb).macros.push(m);
+        gridcraft_ui_egui::macro_ui::run_shortcut(&mut app, egui::Key::M)
+    };
+    assert!(shortcut(true), "the shortcut runs the macro when automation is offered");
+    assert!(!shortcut(false), "a received workbook's shortcut runs nothing without automate");
 }

@@ -76,8 +76,10 @@ pub struct Chrome {
     pub sources: bool,
 }
 
-/// The dialogs the Automate tab opens; [`Chrome::automate`] turns them off with it.
-pub const AUTOMATE_DIALOGS: [&str; 5] = ["macros", "commandSearch", "agents", "journal", "about"];
+/// The dialogs the Automate tab opens; [`Chrome::automate`] turns them off with it. The macro authoring
+/// dialogs belong here too: a keytip (Alt W M R) and the Automate tab's own buttons open them, and a
+/// host without automation must not let a workbook's macros be recorded or edited.
+pub const AUTOMATE_DIALOGS: [&str; 7] = ["macros", "commandSearch", "agents", "journal", "about", "recordMacro", "macroEditor"];
 
 impl Default for Chrome {
     fn default() -> Self {
