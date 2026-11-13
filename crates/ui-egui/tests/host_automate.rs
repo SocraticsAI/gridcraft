@@ -68,3 +68,23 @@ fn without_automate_a_workbooks_macro_shortcut_runs_nothing() {
     assert!(shortcut(true), "the shortcut runs the macro when automation is offered");
     assert!(!shortcut(false), "a received workbook's shortcut runs nothing without automate");
 }
+
+#[test]
+fn without_automate_a_button_runs_no_macro_but_still_runs_a_command() {
+    let press = |automate: bool, action: serde_json::Value| {
+        let mut app = app(Chrome { automate, ..Chrome::default() });
+        let save = json!({"name": "Mark", "inputs": [{"name": "Input", "kind": "range"}], "steps": [{"command": "cell.set", "params": {"cell": "Input.cell(1,1)", "input": "done"}}], "output": {"onConflict": "overwrite"}});
+        app.run("macro.save", save).unwrap();
+        let button = app.run("insert.button", action).unwrap()["control"].clone();
+        app.run("selection.set", json!({"range": "C3"})).unwrap();
+        gridcraft_ui_egui::control_ui::press(&mut app, json!({"id": button}));
+        let sheet = app.session.active().unwrap().wb.sheet(0).unwrap().clone();
+        (sheet.value(gridcraft_engine::core::CellRef::new(2, 2)), app.message.is_some())
+    };
+    let done = gridcraft_engine::core::Value::text("done");
+    assert_eq!(press(true, json!({"macro": "Mark"})), (done.clone(), false), "the button runs its macro when automation is offered");
+    let (value, told) = press(false, json!({"macro": "Mark"}));
+    assert!(value.is_empty() && told, "a received workbook's button runs no macro without automate, and says so");
+    let command = json!({"command": "cell.set", "params": {"cell": "C3", "input": "done"}});
+    assert_eq!(press(false, command), (done, false), "a button that runs a command still works");
+}
