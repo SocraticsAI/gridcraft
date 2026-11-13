@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! SYLK (`.slk`) import: the symbolic link text format older spreadsheets and some legacy systems
 //! export. One record per line, fields separated by `;` (`;;` is a literal semicolon):
 //!
@@ -157,7 +158,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     }
     let mut warnings = Vec::new();
     if skipped > 0 {
-        warnings.push(format!("{name}: {skipped} SYLK records GridCraft couldn't read were skipped"));
+        warnings.push(format!("{name}: {skipped} SYLK records {} couldn't read were skipped", gridcraft_core::brand::name()));
     }
     Ok((wb, warnings))
 }
