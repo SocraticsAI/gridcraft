@@ -13,7 +13,7 @@ carries a notice on its first line.
    producer, the File › Account product name, the comment on the hidden names GridCraft keeps its data in,
    and several messages read it instead of a fixed "GridCraft". Files: `crates/core` (the new
    `src/brand.rs`, `src/lib.rs`, `tests/brand.rs`), `crates/engine` (`src/cmd/{extra,file,formulas,macros,sheet,spelling,stash}.rs`,
-   `src/cmd/solver/reports.rs`, `src/cmd/whatif/scenarios.rs`, `src/macros/mod.rs`, `src/io.rs`, `src/lib.rs`,
+   `src/cmd/solver/reports.rs`, `src/cmd/whatif/scenarios.rs`, `src/macros/mod.rs`, `src/io.rs`, `src/io/sylk.rs`, `src/lib.rs`,
    `src/tests.rs`, the new `tests/host_brand.rs`), `crates/model` (`src/macros.rs`), `crates/pdf` (`Cargo.toml`, `src/lib.rs`), `crates/ui-egui`
    (`src/{backstage,dialogs,formula_bar}.rs`, `src/app/{commands,editing,files,prefs}.rs`,
    `src/backstage/options.rs`, `src/dialogs/{about,show}.rs`, `src/grid/{interact,menus}.rs`, `src/macro_ui.rs`,
@@ -28,8 +28,10 @@ carries a notice on its first line.
    they are reached: Alt+F8, the Alt W M R keytip, the Automate tab's own buttons, the VBA notice's link,
    `ui.ribbonTab`. The switch also stops Ctrl+Shift+letter from running a workbook's macro
    (`macro_ui::run_shortcut`): the letter comes from the file, so a received workbook could otherwise reach
-   the approval prompt in a window whose user was never offered macros. Files: `crates/ui-egui`
-   (`src/{lib,macro_ui,ribbon,services}.rs`, `src/app/{commands,files}.rs`, the new `tests/host_automate.rs`,
+   the approval prompt in a window whose user was never offered macros. For the same reason, from v0.19.1, a
+   form control button assigned to a macro doesn't run it (`control_ui::press` says so instead); a button that
+   runs a command still works. Files: `crates/ui-egui`
+   (`src/{control_ui,lib,macro_ui,ribbon,services}.rs`, `src/app/{commands,files}.rs`, the new `tests/host_automate.rs`,
    which takes `AUTOMATE_DIALOGS` from the crate rather than copying it, and `tests/it/host_chrome.rs`, whose
    `Chrome` literals take the new field from the default) and `apps/gridcraft-web/src/web.rs` (its
    `?chrome=none` literal does the same, for this field and `sources`). Not proposed upstream yet.
@@ -42,7 +44,7 @@ carries a notice on its first line.
    absolute path, drive letter, UNC share or backslash, URL scheme, `.`/`..` or empty segment, or control
    character). Links move
    with their cells (inserted and deleted rows, columns and cells, Move Columns, Sort, Remove Duplicates, cut
-   and paste); copy and paste within the workbook copies them, a paste into another workbook doesn't; typing,
+   and paste, drag and drop); copy and paste within the workbook copies them, a paste into another workbook doesn't; typing,
    filling or replacing over a cell, clearing its contents or merging it into a neighbour drops its link. The
    map is shared copy-on-write between a workbook and its undo snapshots (`Arc`), and links to one file share
    its name, so an edit that leaves links alone costs nothing however many there are. They are saved in the
@@ -50,7 +52,8 @@ carries a notice on its first line.
    `<file path>` per file holding a `<link ref locator>` per cell; unknown attributes are ignored. Reading
    drops (and counts in a warning) links whose file isn't a relative path, links on a formula or Python cell or a cell
    inside an array formula's range or a Python result's spill in the file (what `source.set` refuses), and links past 2,000,000.
-   `gridcraft_xlsx::WriteOptions { omit_sources }` (`io::save_bytes_with`) saves an `.xlsx` or `.json` copy
+   `gridcraft_xlsx::WriteOptions { omit_sources }` (`write_xlsx_with_options`, `write_xlsx_named_with_options`;
+   in the engine, `io::save_bytes_with`) saves an `.xlsx` or `.json` copy
    without links, which name internal folders and files and which Excel keeps on its own saves. A host that
    opens what a link names must still resolve it against its own root and refuse anything that leaves it.
    Source links are part of what sheet protection holds still: setting or clearing one on a locked cell of a
@@ -68,7 +71,8 @@ carries a notice on its first line.
    `UiRequest::SourceClick` (a new variant: an exhaustive `match` on `UiRequest` needs an arm),
    `Services::source_click`, `Ctx::sources_moved`, `UiState::source_inspector` and `GridState::source_tip` are new public items or fields, so struct literals built outside their constructors need
    them. Files: `crates/model` (`src/{lib,sheet}.rs`, the new `src/source_link.rs`), `crates/engine`
-   (`src/{cmd,io,lib}.rs`, `src/macros/run.rs` (a macro step's `SourceClick` is ignored), the new `src/source_state.rs`, `src/cmd/{edit,format,sheet}.rs`,
+   (`src/{cmd,io,lib}.rs`, `src/macros/run.rs` (a macro step's `SourceClick` is ignored), `src/cmd/controls.rs`
+   (so is a button command's), the new `src/source_state.rs`, `src/cmd/{edit,format,sheet}.rs`,
    `src/cmd/data/{sort,tools}.rs`, `src/cmd/edit/{clipboard,paste_special}.rs`, `src/cmd/insert/table.rs`, the
    new `src/cmd/source.rs`, `tests/it/command_sequence_fuzz.rs`, which checks every link stays on the value it
    was set on), `crates/xlsx` (`src/{lib,read,sheet_read,write}.rs`, `src/passthrough/{read,write}.rs`, the new
@@ -77,7 +81,10 @@ carries a notice on its first line.
    (`ja.rs` is the master list), the new `src/source_marks.rs` and `tests/source_links.rs`). Not
    proposed upstream.
 
-An earlier change, the host chrome switch, was merged upstream as
-[storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0.
+Two earlier changes are upstream now. The host chrome switch was merged as
+[storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
+fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as
+damaged) came upstream as [storytold/gridcraft#2527](https://github.com/storytold/gridcraft/pull/2527) in v0.17.0,
+and was dropped from the fork at v0.19.1.
 
 The licences, `NOTICE` and `ATTRIBUTION.md` are upstream's, unchanged.
