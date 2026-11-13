@@ -64,6 +64,9 @@ carries a notice on its first line.
    `UiRequest::SourceClick` (sheet, cell and its rectangle), passed to the host's `Services::source_click`; a
    Sources switch in the sheet-tab bar, at the start of the horizontal scrollbar's share, runs the UI command
    `view.sourceInspector` (on by default, saved in `UiState`) and turns markers, tint, tooltip and click off.
+   A workbook's view options (File › Options › Advanced, saved in the file) never hide it: with the sheet tabs
+   hidden it starts the bar, with the horizontal scroll bar hidden it follows New Sheet, and with both hidden the
+   bar stays for it alone.
    The switch sits just before the handle that resizes the tabs' share, so it never takes room from the tabs,
    and New Sheet is named for assistive tech. Marker, tint and switch colours are theme tokens; the new strings are translated.
    **API changes** for a host taking this fork: `Sheet::sources` (`Arc<SourceLinks>`; change it through

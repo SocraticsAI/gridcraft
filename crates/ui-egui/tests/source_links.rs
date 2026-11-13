@@ -545,3 +545,43 @@ fn a_linked_label_beside_a_linked_figure_shows_nothing() {
     assert!(rects(&h, t.source_selected_fill).is_empty(), "no tint for a label");
     assert!(h.state().session.active().unwrap().wb.active().unwrap().sources.contains_key(&CellRef::parse("A2").unwrap()), "the link stays");
 }
+
+/// The Sources switch with the sheet tabs and the horizontal scroll bar each on or off (File ›
+/// Options › Advanced, saved in the workbook).
+fn with_view(tabs: bool, scroll: bool, sources: bool) -> Harness {
+    let mut s = session();
+    s.execute("view.showSheetTabs", json!({"on": tabs})).unwrap();
+    s.execute("view.showHorizontalScrollBar", json!({"on": scroll})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().chrome.sources = sources;
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn a_workbook_hiding_its_tabs_or_scroll_bar_still_shows_the_sources_switch() {
+    let grid = |h: &Harness| h.state().grid.rect.unwrap();
+    // Without tabs the switch starts the bar.
+    let h = with_view(false, true, true);
+    let switch = h.get_by_label("Sources").rect();
+    assert!(switch.top() > grid(&h).bottom() && switch.left() < grid(&h).left() + 120.0, "at the start of the bar: {switch:?}");
+    // Without the scroll bar it follows New Sheet, inside the bar.
+    let h = with_view(true, false, true);
+    let switch = h.get_by_label("Sources").rect();
+    let new_sheet = h.get_by_label("New sheet").rect();
+    assert!(
+        switch.left() > new_sheet.right() && switch.right() <= grid(&h).right() + 1.0,
+        "after New Sheet, inside the bar: {switch:?} {new_sheet:?}"
+    );
+    // Without either the bar is still there, for the switch alone.
+    let h = with_view(false, false, true);
+    let switch = h.get_by_label("Sources").rect();
+    assert!(switch.top() > grid(&h).bottom(), "below the grid: {switch:?}");
+    assert!(h.query_by_label("New sheet").is_none(), "no tabs");
+}
+
+#[test]
+fn without_chrome_sources_a_workbook_hiding_both_has_no_bar() {
+    let h = with_view(false, false, false);
+    assert!(h.query_by_label("Sources").is_none() && h.query_by_label("New sheet").is_none());
+}

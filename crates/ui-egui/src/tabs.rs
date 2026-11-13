@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: with `Chrome::sources`, the Sources switch at the start of the horizontal scrollbar's share; New Sheet named for assistive tech. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: with `Chrome::sources`, the Sources switch at the start of the horizontal scrollbar's share, kept when a workbook hides the scroll bar or the tabs; New Sheet named for assistive tech. See MODIFICATIONS.md.
 //! Sheet tabs and the status bar.
 
 use std::sync::Arc;
@@ -128,9 +128,10 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
     app.grid.hscroll = None;
     app.grid.tab_split = None;
     // File › Options › Advanced › Display options for this workbook (#3101): with neither the
-    // sheet tabs nor the horizontal scroll bar, the bar isn't there at all.
+    // sheet tabs nor the horizontal scroll bar, the bar isn't there at all — unless it holds the
+    // Sources switch ([`crate::Chrome::sources`]), which a workbook's view options never hide.
     let view = app.session.active().map(|d| d.wb.view).unwrap_or_default();
-    if !view.show_sheet_tabs && !view.show_horizontal_scroll {
+    if !view.show_sheet_tabs && !view.show_horizontal_scroll && !app.chrome.sources {
         return;
     }
     egui::Panel::bottom("sheet_tabs").exact_size(32.0).frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
@@ -176,6 +177,13 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 }
                 ui.add_space(8.0);
             }
+            // The room the Sources switch takes after New Sheet when there is no scroll bar to
+            // share the bar with.
+            let sources_room = if app.chrome.sources && !view.show_horizontal_scroll {
+                crate::widgets::small_switch_width(ui, app.ui.language.tr("Sources"), true) + SOURCES_MARGIN
+            } else {
+                0.0
+            };
             let Some(d) = app.session.active() else { return };
             let (bar_left, bar_width) = (ui.cursor().left(), ui.available_width());
             let uid = d.uid;
@@ -197,7 +205,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             // take the share it was dragged to.
             let tabs_width = match share {
                 // Without the scroll bar the tabs have the whole bar.
-                _ if !view.show_horizontal_scroll => (bar_width - NEW_SHEET_WIDTH).max(0.0),
+                _ if !view.show_horizontal_scroll => (bar_width - NEW_SHEET_WIDTH - sources_room).max(0.0),
                 Some(share) => (bar_width * share - NEW_SHEET_WIDTH).max(0.0),
                 None => (bar_width * 0.6).max(100.0),
             };
@@ -366,7 +374,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                     app.run_or_alert("home.insertSheet", json!({}));
                 }
             }
-            if !view.show_horizontal_scroll {
+            if !view.show_horizontal_scroll && !app.chrome.sources {
                 return;
             }
             // The track ends where the grid does, so it stops under the vertical scrollbar.
@@ -376,8 +384,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             // don't fill stays empty before it.
             let mut split_left =
                 share.map_or(avail.left(), |share| (bar_left + bar_width * share).min(right - SPLIT_WIDTH - MIN_TRACK).max(avail.left()));
-            // Without sheet tabs the bar starts at its left edge.
-            if !view.show_sheet_tabs {
+            // Without sheet tabs the bar starts at its left edge; without the scroll bar the switch
+            // follows New Sheet.
+            if !view.show_sheet_tabs || !view.show_horizontal_scroll {
                 split_left = avail.left();
             }
             // With [`crate::Chrome::sources`], the Sources switch starts the scrollbar's share, before
@@ -386,7 +395,8 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
             if app.chrome.sources {
                 let sources_label = app.ui.language.tr("Sources");
                 ui.add_space(split_left + SOURCES_MARGIN / 2.0 - ui.cursor().left());
-                let room = right - ui.cursor().left() - SOURCES_MARGIN / 2.0 - SPLIT_WIDTH - MIN_SCROLLBAR;
+                let scrollbar = if view.show_horizontal_scroll { SPLIT_WIDTH + MIN_SCROLLBAR } else { 0.0 };
+                let room = right - ui.cursor().left() - SOURCES_MARGIN / 2.0 - scrollbar;
                 let show_label = crate::widgets::small_switch_width(ui, sources_label, true) <= room;
                 let on = app.ui.source_inspector;
                 if crate::widgets::small_switch(ui, on, sources_label, "Source Inspector: show cell sources", show_label).clicked() {
@@ -394,6 +404,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 }
                 ui.add_space(SOURCES_MARGIN / 2.0);
                 split_left = ui.cursor().left();
+            }
+            if !view.show_horizontal_scroll {
+                return;
             }
             let split = Rect::from_min_max(pos2(split_left, avail.top()), pos2(split_left + SPLIT_WIDTH, avail.bottom()));
             // Without sheet tabs there is nothing to split: the scroll bar takes the bar.
