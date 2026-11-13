@@ -552,7 +552,7 @@ pub fn save_bytes_as_with(wb: &Workbook, path: &str, kind: FileKind, options: Wr
                 XLSX_FUNCTIONS,
                 options,
             )
-                .map_err(|e| EngineError::Other(e.to_string()))
+            .map_err(|e| EngineError::Other(e.to_string()))
         }
         FileKind::Xls => {
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))

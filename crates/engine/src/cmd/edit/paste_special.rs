@@ -5,7 +5,6 @@ use super::{
     target_sheet,
 };
 
-#[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 /// The source link a pasted cell brings from `sc`: the one a cut took from the live sheet, else
 /// the clipboard's.
 fn copied_source(
@@ -34,6 +33,7 @@ fn paste_source(cx: &mut crate::cmd::Ctx, dest_sheet: usize, dest: CellRef, valu
     Ok(())
 }
 
+#[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
     let what = match str_param(p, "what").unwrap_or("all") {
@@ -156,11 +156,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-            let held =
-                cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
-                    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                        .chain(sh.sources.keys().copied().filter(|c| pasted.contains(*c)))
-                });
+            let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                sh.cells
+                    .iter_range(pasted)
+                    .map(|(c, _)| c)
+                    .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(sh.sources.keys().copied().filter(|c| pasted.contains(*c)))
+            });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
                 let local = (dr % h, dc % w);

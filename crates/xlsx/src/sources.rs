@@ -44,9 +44,9 @@ fn max_links() -> usize {
     tests::LIMIT.with(std::cell::Cell::get)
 }
 
-/// Writes the links of every sheet, if any sheet has one.
-pub fn write(wb: &Workbook, out: &mut Out, wb_rels: &mut Rels) {
-    if wb.sheets.iter().all(|s| s.sources.is_empty()) {
+/// Writes the links of every sheet, if any sheet has one and `options` doesn't leave them out.
+pub fn write(wb: &Workbook, out: &mut Out, wb_rels: &mut Rels, options: crate::WriteOptions) {
+    if options.omit_sources || wb.sheets.iter().all(|s| s.sources.is_empty()) {
         return;
     }
     let mut x = format!("{XML_DECL}<sources xmlns=\"{NS}\">");
@@ -420,7 +420,13 @@ mod tests {
         let s0 = wb.sheet_mut(0).unwrap();
         s0.set_value(CellRef::new(1, 1), 5.0.into());
         s0.sources_mut().insert(CellRef::new(1, 1), link("page:3"));
-        let without = crate::write_xlsx_with_options(&wb, crate::XlsxKind::Workbook, crate::FunctionInfo::default(), crate::WriteOptions { omit_sources: true }).unwrap();
+        let without = crate::write_xlsx_with_options(
+            &wb,
+            crate::XlsxKind::Workbook,
+            crate::FunctionInfo::default(),
+            crate::WriteOptions { omit_sources: true },
+        )
+        .unwrap();
         assert!(sources_parts(&without).is_empty());
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(&without)).unwrap();
         assert!((0..z.len()).all(|i| !z.by_index(i).unwrap().name().starts_with("customXml/")), "no custom XML part at all");
@@ -428,7 +434,14 @@ mod tests {
         assert!(back.sheets[0].sources.is_empty());
         assert_eq!(back.sheets[0].value(CellRef::new(1, 1)), gridcraft_core::Value::Number(5.0), "the values are saved");
         // The default keeps them.
-        assert_eq!(sources_parts(&crate::write_xlsx_with_options(&wb, crate::XlsxKind::Workbook, crate::FunctionInfo::default(), crate::WriteOptions::default()).unwrap()).len(), 1);
+        assert_eq!(
+            sources_parts(
+                &crate::write_xlsx_with_options(&wb, crate::XlsxKind::Workbook, crate::FunctionInfo::default(), crate::WriteOptions::default())
+                    .unwrap()
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]

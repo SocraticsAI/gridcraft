@@ -310,9 +310,7 @@ pub fn write_xlsx_named_with(
 
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
-    if !options.omit_sources {
-        crate::sources::write(wb, &mut out, &mut wb_rels);
-    }
+    crate::sources::write(wb, &mut out, &mut wb_rels, options);
 
     let names = write_defined_names(wb, &kept, &out.chart_names);
 

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a button command's cell source click (`UiRequest::SourceClick`) is ignored. See MODIFICATIONS.md.
 //! Form controls (Insert › Controls): buttons that run a macro or a command, and sliders and spin
 //! buttons that hold a whole number from 0 to 30000 and write it to a linked cell.
 //!
@@ -400,7 +401,8 @@ pub(crate) fn take_requests(s: &mut Session, queued: usize, name: &str) -> Optio
         match q {
             UiRequest::Dialog(d, _) => blocked = Some(format!("'{name}' would open the {d} dialog; give its command the parameters it needs.")),
             UiRequest::OpenUrl(_) => blocked = Some(format!("'{name}' would open a web page, which buttons don't do.")),
-            UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
+            // A source click only asks the host to show a cell's source: nothing for a button to do.
+            UiRequest::EditCell(_) | UiRequest::InsertName(_) | UiRequest::SourceClick { .. } => {}
             m @ UiRequest::Message(_) => s.ui_requests.push(m),
         }
     }
