@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: the Source Inspector's tooltip state (`GridState::source_tip`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: the Source Inspector's tooltip state (`GridState::source_tip`); `takes_key` for `keymap::is_shortcut`. See MODIFICATIONS.md.
 //! The worksheet grid: virtualised painting of only the visible cells, frozen panes,
 //! headers, selection, fill handle, column/row resizing, text overflow, borders, conditional
 //! formats, tables, comments, filters, sparklines, floating charts/pictures/shapes and the
@@ -31,6 +31,7 @@ mod editor;
 mod geo;
 mod interact;
 mod keyboard;
+pub(crate) use keyboard::takes_key;
 mod menus;
 mod quadrant;
 mod selection;

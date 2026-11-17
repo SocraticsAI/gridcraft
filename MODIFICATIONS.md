@@ -83,6 +83,16 @@ carries a notice on its first line.
    `src/app/commands.rs`, `src/grid/{interact,quadrant,show}.rs`, `src/ribbon/home.rs`, `src/i18n/*.rs`
    (`ja.rs` is the master list), the new `src/source_marks.rs` and `tests/source_links.rs`). Not
    proposed upstream.
+4. **Keyboard shortcut query for the host** (2026). A new `keymap::is_shortcut(key, physical, modifiers, mac)`
+   says whether the grid takes a key press as a command: a `keymap::lookup` shortcut, a Command-key shortcut
+   from `ribbon::shortcut`, or a key the grid handles itself (navigation, Enter, Tab, F2, Delete, Backspace,
+   Escape, F9, Alt+F8, Ctrl+Home/End/Page Up/Page Down; `grid::takes_key`). A browser host uses it to stop the
+   browser's own action for a grid shortcut (Ctrl+D bookmarks, Ctrl+R and F5 reload) and to drop the character
+   the browser types for a shortcut press before the press itself (Shift+Space's space, Alt+='s "="). So that
+   the Command-key list has one source, `ribbon::shortcut`'s key-to-action match moved into
+   `ribbon/shortcuts.rs`'s `action`, which `shortcut` and `is_shortcut` both read; what each key does is
+   unchanged. Files: `crates/ui-egui` (`src/{grid,keymap,ribbon}.rs`, `src/grid/keyboard.rs`,
+   `src/ribbon/shortcuts.rs`, `tests/it/keyboard_shortcuts.rs`). Meant for upstream.
 
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The

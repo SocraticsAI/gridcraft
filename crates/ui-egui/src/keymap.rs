@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: `is_shortcut`, every key press the grid takes as a command, for an embedding host. See MODIFICATIONS.md.
 //! Excel keyboard shortcuts beyond the plain Ctrl/Cmd letters in [`crate::ribbon::shortcut`]:
 //! number-format and border combinations, F-keys, Alt/Option combinations and the Excel for Mac
 //! variants. Every entry maps to an existing command or dialog. `docs/ui-parity.md` holds the
@@ -285,6 +286,17 @@ fn lookup_function_shortcuts(ctx: LookupContext) -> Option<Shortcut> {
         F12 if plain && !s => run("file.saveAs"),
         _ => return None,
     })
+}
+
+/// Whether the grid takes this key press as a command when no text field has focus: a [`lookup`]
+/// shortcut, a Command-key shortcut ([`crate::ribbon::shortcut`]) or a key the grid handles itself
+/// (navigation, Enter, F2, Delete…). `key` is the logical key and `physical` the key at its position, as
+/// in `egui::Event::Key`. An embedding host can use it to stop the browser's own action for such a press
+/// (Ctrl+D bookmarks, Ctrl+R and F5 reload) and to tell the character a shortcut press types from typing.
+/// AltGr is the host's to tell apart: the grid takes Ctrl+Alt as text when it typed a character
+/// (`altgr_text`).
+pub fn is_shortcut(key: Key, physical: Option<Key>, m: Modifiers, mac: bool) -> bool {
+    lookup(key, physical, m, mac).is_some() || (m.command && crate::ribbon::shortcut_action(key, m.shift).is_some()) || crate::grid::takes_key(key, m)
 }
 
 /// AltGr arrives as Ctrl+Alt on Windows: a key that also typed a character (AltGr+= is `~` on a German

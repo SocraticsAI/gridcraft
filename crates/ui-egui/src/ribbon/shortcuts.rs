@@ -1,77 +1,110 @@
+// Modified by Socratics, 2026: the key-to-action match split out as `action`, so `keymap::is_shortcut` reads the same list. See MODIFICATIONS.md.
 use super::{Key, Modifiers, SheetApp, json};
+
+/// What a Command-key shortcut does, before it runs against the workbook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Run a command with no parameters.
+    Run(&'static str),
+    Print,
+    InsertLink,
+    Find {
+        replace: bool,
+    },
+    GoTo,
+    FormatCells,
+    /// Delete the selected rows or columns, or ask which way to shift cells.
+    Delete,
+    /// Insert rows or columns, or ask which way to shift cells.
+    Insert,
+    TodaysDate,
+}
+
+/// The Command-key shortcut for `key`, if there is one. Shared by [`shortcut`] and `keymap::is_shortcut`.
+pub(crate) fn action(key: Key, shift: bool) -> Option<Action> {
+    Some(match key {
+        Key::B => Action::Run("home.bold"),
+        Key::I => Action::Run("home.italic"),
+        Key::U => Action::Run("home.underline"),
+        Key::Z if shift => Action::Run("edit.redo"),
+        Key::Z => Action::Run("edit.undo"),
+        Key::Y => Action::Run("edit.redo"),
+        Key::A => Action::Run("edit.selectAll"),
+        Key::D => Action::Run("edit.fillDown"),
+        Key::R => Action::Run("edit.fillRight"),
+        Key::S if shift => Action::Run("file.saveAs"),
+        Key::S => Action::Run("file.save"),
+        Key::O => Action::Run("file.open"),
+        Key::N => Action::Run("file.new"),
+        Key::W => Action::Run("file.close"),
+        Key::P => Action::Print,
+        Key::K => Action::InsertLink,
+        Key::F if shift => Action::Run("data.filter"),
+        Key::F => Action::Find { replace: false },
+        Key::H => Action::Find { replace: true },
+        Key::G => Action::GoTo,
+        Key::T if shift => Action::Run("formulas.autoSum"),
+        Key::T => Action::Run("insert.table"),
+        Key::E => Action::Run("edit.flashFill"),
+        Key::Num1 => Action::FormatCells,
+        Key::Num9 if shift => Action::Run("home.unhideRows"),
+        Key::Num9 => Action::Run("home.hideRows"),
+        Key::Num0 if shift => Action::Run("home.unhideColumns"),
+        Key::Num0 => Action::Run("home.hideColumns"),
+        Key::Minus => Action::Delete,
+        // The numpad's + arrives as Plus without Shift; Excel takes Ctrl with it as well.
+        Key::Plus | Key::Equals if shift || key == Key::Plus => Action::Insert,
+        Key::Semicolon => Action::TodaysDate,
+        Key::Backtick => Action::Run("formulas.showFormulas"),
+        _ => return None,
+    })
+}
 
 /// Command-key shortcuts when the grid has focus.
 pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
-    let shift = m.shift;
-    let id: Option<(&str, serde_json::Value)> = match key {
-        Key::B => Some(("home.bold", json!({}))),
-        Key::I => Some(("home.italic", json!({}))),
-        Key::U => Some(("home.underline", json!({}))),
-        Key::Z if shift => Some(("edit.redo", json!({}))),
-        Key::Z => Some(("edit.undo", json!({}))),
-        Key::Y => Some(("edit.redo", json!({}))),
-        Key::A => Some(("edit.selectAll", json!({}))),
-        Key::D => Some(("edit.fillDown", json!({}))),
-        Key::R => Some(("edit.fillRight", json!({}))),
-        Key::S if shift => Some(("file.saveAs", json!({}))),
-        Key::S => Some(("file.save", json!({}))),
-        Key::O => Some(("file.open", json!({}))),
-        Key::N => Some(("file.new", json!({}))),
-        Key::W => Some(("file.close", json!({}))),
-        Key::P => {
+    let Some(action) = action(key, m.shift) else { return };
+    let id: Option<&str> = match action {
+        Action::Run(id) => Some(id),
+        Action::Print => {
             app.print_now(json!({}));
             None
         }
-        Key::K => {
+        Action::InsertLink => {
             app.open_dialog("insertLink", json!({}));
             None
         }
-        Key::F if shift => Some(("data.filter", json!({}))),
-        Key::F => {
-            app.open_dialog("find", json!({}));
+        Action::Find { replace } => {
+            app.open_dialog("find", if replace { json!({"replace": true}) } else { json!({}) });
             None
         }
-        Key::H => {
-            app.open_dialog("find", json!({"replace": true}));
-            None
-        }
-        Key::G => {
+        Action::GoTo => {
             app.open_dialog("goTo", json!({}));
             None
         }
-        Key::T if shift => Some(("formulas.autoSum", json!({}))),
-        Key::T => Some(("insert.table", json!({}))),
-        Key::E => Some(("edit.flashFill", json!({}))),
-        Key::Num1 => {
+        Action::FormatCells => {
             app.open_dialog("formatCells", json!({}));
             None
         }
-        Key::Num9 if shift => Some(("home.unhideRows", json!({}))),
-        Key::Num9 => Some(("home.hideRows", json!({}))),
-        Key::Num0 if shift => Some(("home.unhideColumns", json!({}))),
-        Key::Num0 => Some(("home.hideColumns", json!({}))),
         // As in Excel: with whole rows or whole columns selected, Ctrl+Shift+= / Ctrl+- insert or
         // delete them at once; any other selection asks which way to shift.
-        Key::Minus => match whole_lines(app) {
-            Some(true) => Some(("home.deleteRows", json!({}))),
-            Some(false) => Some(("home.deleteColumns", json!({}))),
+        Action::Delete => match whole_lines(app) {
+            Some(true) => Some("home.deleteRows"),
+            Some(false) => Some("home.deleteColumns"),
             None => {
                 app.open_dialog("deleteCells", json!({}));
                 None
             }
         },
         // Insert works on one area at a time, so several areas still go through the dialog.
-        // The numpad's + arrives as Plus without Shift; Excel takes Ctrl with it as well.
-        Key::Plus | Key::Equals if shift || key == Key::Plus => match whole_lines(app).filter(|_| single_area(app)) {
-            Some(true) => Some(("home.insertRows", json!({}))),
-            Some(false) => Some(("home.insertColumns", json!({}))),
+        Action::Insert => match whole_lines(app).filter(|_| single_area(app)) {
+            Some(true) => Some("home.insertRows"),
+            Some(false) => Some("home.insertColumns"),
             None => {
                 app.open_dialog("insertCells", json!({}));
                 None
             }
         },
-        Key::Semicolon => {
-            // Insert today's date.
+        Action::TodaysDate => {
             let text = app
                 .session
                 .active()
@@ -83,11 +116,9 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
             app.begin_edit(Some(text), false);
             None
         }
-        Key::Backtick => Some(("formulas.showFormulas", json!({}))),
-        _ => None,
     };
-    if let Some((id, p)) = id {
-        app.run_or_alert(id, p);
+    if let Some(id) = id {
+        app.run_or_alert(id, json!({}));
         app.grid.ensure_visible = true;
     }
 }

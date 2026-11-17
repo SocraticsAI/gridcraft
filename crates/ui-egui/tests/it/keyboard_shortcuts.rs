@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: tests for `keymap::is_shortcut`. See MODIFICATIONS.md.
 //! Excel keyboard shortcuts (crate::keymap) dispatched through real egui key events.
 
 use egui::{Event, Key, Modifiers};
@@ -5,7 +6,7 @@ use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::BorderStyle;
 use gridcraft_ui_egui::SheetApp;
-use gridcraft_ui_egui::keymap::{Shortcut, lookup};
+use gridcraft_ui_egui::keymap::{Shortcut, is_shortcut, lookup};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -302,4 +303,46 @@ fn ctrl_alt_letter_that_typed_text_is_not_select_all() {
     h.run_steps(2);
     assert_eq!(h.state().session.active().unwrap().selection.current().a1(), "B2");
     assert_eq!(h.state().editor.as_ref().unwrap().text, "\u{e4}");
+}
+
+#[test]
+fn is_shortcut_covers_every_key_the_grid_takes() {
+    let s = |key: Key, m: Modifiers| is_shortcut(key, Some(key), m, false);
+    // The keymap.
+    assert!(s(Key::Space, Modifiers::SHIFT));
+    assert!(s(Key::Space, CTRL));
+    assert!(s(Key::Equals, Modifiers::ALT));
+    assert!(s(Key::Num4, CTRL_SHIFT));
+    // Command-key shortcuts (ribbon::shortcut).
+    for key in [Key::B, Key::D, Key::R, Key::F, Key::H, Key::K, Key::G, Key::Semicolon, Key::Minus, Key::Num9, Key::Backtick] {
+        assert!(s(key, CTRL), "Ctrl+{key:?}");
+    }
+    assert!(s(Key::Equals, CTRL_SHIFT), "Ctrl+Shift+= inserts");
+    assert!(s(Key::Plus, CTRL), "Ctrl with the numpad's + inserts");
+    // Keys the grid handles itself.
+    for (key, m) in [
+        (Key::ArrowDown, CTRL),
+        (Key::End, CTRL),
+        (Key::Home, Modifiers::NONE),
+        (Key::F2, Modifiers::NONE),
+        (Key::F9, Modifiers::NONE),
+        (Key::F8, Modifiers::ALT),
+        (Key::Enter, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+    ] {
+        assert!(s(key, m), "{key:?} with {m:?}");
+    }
+    // Typing, and the clipboard keys (the grid copies and pastes from Copy, Cut and Paste events, not these).
+    for (key, m) in [
+        (Key::A, Modifiers::NONE),
+        (Key::A, Modifiers::SHIFT),
+        (Key::Space, Modifiers::NONE),
+        (Key::Num4, Modifiers::SHIFT),
+        (Key::End, Modifiers::NONE),
+    ] {
+        assert!(!s(key, m), "{key:?} with {m:?}");
+    }
+    for key in [Key::C, Key::V, Key::X] {
+        assert!(!s(key, CTRL), "Ctrl+{key:?}");
+    }
 }
