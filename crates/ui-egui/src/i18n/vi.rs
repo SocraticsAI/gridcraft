@@ -93,7 +93,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Xóa siêu liên kết",
         "Sources" => "Nguồn",
         "Clear Sources" => "Xóa nguồn",
-        "Source Inspector: show cell sources" => "Trình kiểm tra nguồn: hiện nguồn của ô",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Các số có góc màu xanh lam có nguồn. Nhấp vào một số để xem số đó đến từ đâu."
+        }
         "AutoSum" => "Tự động tính tổng",
         "Flash\nFill" => "Điền\nnhanh",
         "Flash Fill" => "Điền nhanh",

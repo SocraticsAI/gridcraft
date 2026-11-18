@@ -111,6 +111,9 @@ pub fn small_switch_width(ui: &Ui, label: &str, show_label: bool) -> f32 {
     ui.painter().layout_no_wrap(label.to_string(), theme::ui_font(12.5), t.text_dim).size().x + SWITCH_GAP + SWITCH_TRACK.x
 }
 
+/// Widest a small switch's tooltip grows before it wraps.
+const SWITCH_TIP_WIDTH: f32 = 240.0;
+
 /// A small on/off switch: `label` (unless `show_label` is false, when room is short), then a pill track
 /// whose white thumb sits right while on. The label and the track are one target; it reads as a switch
 /// named `label` to assistive tech either way.
@@ -139,7 +142,12 @@ pub fn small_switch(ui: &mut Ui, on: bool, label: &str, tip: &str, show_label: b
         ui.painter().rect_stroke(track.expand(2.0), SWITCH_TRACK.y / 2.0 + 2.0, Stroke::new(1.5, t.text), StrokeKind::Outside);
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
-    resp.on_hover_text(tr(ui, tip))
+    // Wrapped, so the whole tooltip fits beside a switch at the edge of a narrow workbook.
+    let tip = tr(ui, tip);
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(SWITCH_TIP_WIDTH);
+        ui.label(tip);
+    })
 }
 
 /// Large ribbon button: 32px icon over a one- or two-line label.

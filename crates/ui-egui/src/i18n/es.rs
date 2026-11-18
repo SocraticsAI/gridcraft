@@ -89,7 +89,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Borrar hipervínculos",
         "Sources" => "Fuentes",
         "Clear Sources" => "Borrar fuentes",
-        "Source Inspector: show cell sources" => "Inspector de fuentes: mostrar las fuentes de las celdas",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Los números con una esquina azul tienen una fuente. Haga clic en uno para ver de dónde procede."
+        }
         "AutoSum" => "Autosuma",
         "Flash\nFill" => "Relleno\nrápido",
         "Flash Fill" => "Relleno rápido",
