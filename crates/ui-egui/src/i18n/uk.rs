@@ -89,7 +89,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Видалити гіперпосилання",
         "Sources" => "Джерела",
         "Clear Sources" => "Видалити джерела",
-        "Source Inspector: show cell sources" => "Інспектор джерел: показати джерела клітинок",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Числа із синім кутом мають джерело. Клацніть число, щоб побачити, звідки воно взяте."
+        }
         "AutoSum" => "Автосума",
         "Flash\nFill" => "Миттєве\nзаповнення",
         "Flash Fill" => "Миттєве заповнення",

@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: the Source Inspector's tooltip state (`GridState::source_tip`); `takes_key` for `keymap::is_shortcut`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: `takes_key` for `keymap::is_shortcut`. See MODIFICATIONS.md.
 //! The worksheet grid: virtualised painting of only the visible cells, frozen panes,
 //! headers, selection, fill handle, column/row resizing, text overflow, borders, conditional
 //! formats, tables, comments, filters, sparklines, floating charts/pictures/shapes and the
@@ -416,8 +416,6 @@ pub struct GridState {
     pub header_drag_base: Vec<String>,
     /// What the macro step editor shows on the grid (Check, debugging).
     pub macro_overlay: Option<crate::macro_editor::MacroOverlay>,
-    /// The source marker tooltip: (doc uid, revision, sheet, cell) and its text, worked out once per key.
-    pub source_tip: Option<(SourceTipKey, Option<String>)>,
 }
 
 /// Excel's keyboard selection modes, shown in the status bar. In Extend mode (F8) arrow keys and
@@ -473,9 +471,6 @@ impl GridState {
         self.add_pending = None;
     }
 }
-/// What a source marker tooltip was worked out for: (doc uid, revision, sheet, cell).
-type SourceTipKey = (u64, u64, usize, CellRef);
-
 /// Ctrl+wheel zoom for one (doc uid, sheet). egui eases a notch in over several frames and
 /// fine-grained wheels send parts of one, so the turning is counted in notches, and each whole
 /// notch steps [`WHEEL_ZOOM_LADDER`]. With animations on the zoom then glides to that step.

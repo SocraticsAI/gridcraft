@@ -87,7 +87,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Απαλοιφή υπερσυνδέσμων",
         "Sources" => "Πηγές",
         "Clear Sources" => "Απαλοιφή πηγών",
-        "Source Inspector: show cell sources" => "Επιθεωρητής πηγών: εμφάνιση πηγών κελιών",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Οι αριθμοί με μπλε γωνία έχουν πηγή. Κάντε κλικ σε έναν για να δείτε από πού προέρχεται."
+        }
         "AutoSum" => "Αυτόματο άθροισμα",
         "Flash\nFill" => "Γρήγορη\nσυμπλήρωση",
         "Flash Fill" => "Γρήγορη συμπλήρωση",

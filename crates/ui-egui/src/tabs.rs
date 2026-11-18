@@ -399,7 +399,15 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                 let room = right - ui.cursor().left() - SOURCES_MARGIN / 2.0 - scrollbar;
                 let show_label = crate::widgets::small_switch_width(ui, sources_label, true) <= room;
                 let on = app.ui.source_inspector;
-                if crate::widgets::small_switch(ui, on, sources_label, "Source Inspector: show cell sources", show_label).clicked() {
+                if crate::widgets::small_switch(
+                    ui,
+                    on,
+                    sources_label,
+                    "Numbers with a blue corner have a source. Click one to see where it came from.",
+                    show_label,
+                )
+                .clicked()
+                {
                     app.run_or_alert("view.sourceInspector", json!({}));
                 }
                 ui.add_space(SOURCES_MARGIN / 2.0);

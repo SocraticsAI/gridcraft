@@ -98,6 +98,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Sources" => "Nguồn",
         "Clear Sources" => "Xóa nguồn",
         "Source Inspector: show cell sources" => "Trình kiểm tra nguồn: hiện nguồn của ô",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Các số có góc màu xanh lam có nguồn. Nhấp vào một số để xem số đó đến từ đâu."
+        }
         "AutoSum" => "Tổng tự động",
         "AutoSum (⌘⇧T)" => "Tổng tự động (⌘⇧T)",
         "Flash\nFill" => "Điền\nnhanh",

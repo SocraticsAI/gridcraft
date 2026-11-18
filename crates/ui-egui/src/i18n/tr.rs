@@ -90,7 +90,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Köprüleri Temizle",
         "Sources" => "Kaynaklar",
         "Clear Sources" => "Kaynakları Temizle",
-        "Source Inspector: show cell sources" => "Kaynak Denetçisi: hücre kaynaklarını göster",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Mavi köşeli sayıların bir kaynağı vardır. Nereden geldiğini görmek için birine tıklayın."
+        }
         "AutoSum" => "Otomatik Toplam",
         "Flash\nFill" => "Hızlı\nDoldurma",
         "Flash Fill" => "Hızlı Doldurma",

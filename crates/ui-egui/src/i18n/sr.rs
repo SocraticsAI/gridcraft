@@ -94,7 +94,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Obriši hiperveze",
         "Sources" => "Izvori",
         "Clear Sources" => "Obriši izvore",
-        "Source Inspector: show cell sources" => "Inspektor izvora: prikaži izvore ćelija",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Brojevi sa plavim uglom imaju izvor. Kliknite na broj da biste videli odakle potiče."
+        }
         "AutoSum" => "Automatski zbir",
         "Flash\nFill" => "Brzo\npopunjavanje",
         "Flash Fill" => "Brzo popunjavanje",

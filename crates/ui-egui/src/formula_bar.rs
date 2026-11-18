@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and `Chrome::formula_bar_fits_selection` (a collapsed bar that stays one line while cells are only selected). See MODIFICATIONS.md.
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
@@ -97,7 +97,15 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // chevron), it is the height the bottom edge was dragged to. It eases only when that target
     // changes.
     let most = max_lines(ui.ctx().content_rect().height(), ui.available_rect_before_wrap().height(), row_h);
-    let lines = if app.ui.formula_bar_expanded { app.ui.formula_bar_lines.clamp(1, most) } else { last.lines.clamp(1, MAX_LINES) };
+    // A host that turns `Chrome::formula_bar_fits_selection` off keeps it one line while cells are only selected.
+    let fits = app.chrome.formula_bar_fits_selection || app.editor.is_some();
+    let lines = if app.ui.formula_bar_expanded {
+        app.ui.formula_bar_lines.clamp(1, most)
+    } else if fits {
+        last.lines.clamp(1, MAX_LINES)
+    } else {
+        1
+    };
     let target = one_line(row_h) + (lines - 1) as f32 * row_h;
     let h = ui.ctx().animate_value_with_time(egui::Id::unique("formula_bar.height"), target, EASE_SECONDS);
     let mut layout = BarLayout { height: h, ..Default::default() };

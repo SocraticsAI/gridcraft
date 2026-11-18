@@ -93,7 +93,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "하이퍼링크 지우기",
         "Sources" => "출처",
         "Clear Sources" => "출처 지우기",
-        "Source Inspector: show cell sources" => "출처 검사기: 셀 출처 표시",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "파란색 모서리가 있는 숫자에는 출처가 있습니다. 숫자를 클릭하면 출처를 확인할 수 있습니다."
+        }
         "AutoSum" => "자동 합계",
         "Flash\nFill" => "빠른\n채우기",
         "Flash Fill" => "빠른 채우기",

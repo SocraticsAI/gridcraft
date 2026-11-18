@@ -1,5 +1,5 @@
 // Added by Socratics, 2026. See MODIFICATIONS.md.
-//! The Source Inspector: markers on linked hard-coded numbers only (hovering one names the value's source),
+//! The Source Inspector: markers on linked hard-coded numbers only (no tooltip: hovering one shows nothing),
 //! a plain click on a linked value tells the host, and the active linked value is tinted. Formulas have
 //! none. The Sources switch in the sheet-tab bar turns it all off. A host shows it all with
 //! `Chrome::sources`.
@@ -11,13 +11,14 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::Queryable;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
-use gridcraft_engine::model::SourceLink;
 use gridcraft_ui_egui::{Chrome, Services, SheetApp, UiState, grid::Geo, source_marks, theme::Tokens};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
 const STATEMENT: &str = "Cash/Bank Statement September 2019.pdf";
+/// The Sources switch's tooltip: what the blue corners mean, and what a click does.
+const SOURCES_SWITCH_TIP: &str = "Numbers with a blue corner have a source. Click one to see where it came from.";
 
 /// B2 linked (1,318,609), B3 an unlinked 42, D2 linked to a ledger, and formulas over them.
 fn session() -> Session {
@@ -61,60 +62,33 @@ fn marker_center(h: &Harness, cell: &str) -> Pos2 {
     marker(h, cell).center()
 }
 
-fn tip_shown(h: &Harness) -> Option<String> {
-    h.state().grid.source_tip.as_ref().and_then(|(_, t)| t.clone())
+fn cursor_over(h: &mut Harness, cell: &str, modifiers: Modifiers) -> egui::CursorIcon {
+    let at = cell_rect(h, cell).center();
+    h.input_mut().events.extend([Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
+    h.run_steps(2);
+    h.output().platform_output.cursor_icon
 }
 
 #[test]
-fn tips_name_the_source_of_hard_coded_values_only() {
-    let s = session();
-    let wb = &s.doc().unwrap().wb;
-    let tip = |a: &str| source_marks::tip(wb, 0, CellRef::parse(a).unwrap());
-    assert_eq!(tip("B2").as_deref(), Some("Bank Statement September 2019 · Page 3"));
-    assert_eq!(tip("B3"), None, "an unlinked number has no marker, so no tooltip");
-    assert_eq!(tip("D2").as_deref(), Some("GL Detail · GL Detail!C16102"));
-    for formula in ["C2", "C3", "C4", "C5"] {
-        assert_eq!(tip(formula), None, "{formula} is a formula");
-    }
-    let label = |file: &str, locator: &str| source_marks::label(&SourceLink { file: file.into(), locator: locator.into() });
-    assert_eq!(label("GL/GL Detail.xlsx", "GL Detail!C16102"), "GL Detail · GL Detail!C16102");
-    assert_eq!(label("Deck.pptx", "slide:4"), "Deck · Slide 4");
-    assert_eq!(label("notes.txt", "line:12"), "notes · Line 12");
-    assert_eq!(label("Engagement Letter.docx", "document"), "Engagement Letter", "the whole file adds no place");
+fn a_linked_number_shows_a_hand_where_a_click_shows_its_source() {
+    let mut h = harness(session(), Services::default());
+    assert_eq!(cursor_over(&mut h, "B2", Modifiers::NONE), egui::CursorIcon::PointingHand, "a linked number");
+    assert_eq!(cursor_over(&mut h, "D2", Modifiers::NONE), egui::CursorIcon::PointingHand, "another linked number");
+    assert_eq!(cursor_over(&mut h, "B3", Modifiers::NONE), egui::CursorIcon::Cell, "an unlinked number");
+    assert_eq!(cursor_over(&mut h, "C2", Modifiers::NONE), egui::CursorIcon::Cell, "a formula over a linked number");
+    assert_eq!(cursor_over(&mut h, "B2", Modifiers::SHIFT), egui::CursorIcon::Cell, "a modifier click only selects");
+    h.state_mut().run("view.sourceInspector", json!({"on": false})).unwrap();
+    assert_eq!(cursor_over(&mut h, "B2", Modifiers::NONE), egui::CursorIcon::Cell, "the inspector is off");
 }
 
 #[test]
-fn hovering_a_marker_names_its_source() {
+fn hovering_a_marker_shows_no_tooltip() {
+    // The source is shown by clicking the cell; a tooltip naming it would read as the answer, so none is drawn.
     let mut h = harness(session(), Services::default());
     let at = marker_center(&h, "B2");
     h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(tip_shown(&h).as_deref(), Some("Bank Statement September 2019 · Page 3"));
-    let at = marker_center(&h, "B3");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(tip_shown(&h), None, "nothing to hover on an unlinked number");
-}
-
-#[test]
-fn a_formula_over_linked_values_has_no_marker_to_hover() {
-    let mut h = harness(session(), Services::default());
-    let at = marker_center(&h, "C2");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(h.state().grid.source_tip, None);
-}
-
-#[test]
-fn a_workbook_without_links_has_no_marker_to_hover() {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("range.setValues", json!({"range": "B2", "values": [[1]]})).unwrap();
-    let mut h = harness(s, Services::default());
-    let at = marker_center(&h, "B2");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(h.state().grid.source_tip, None);
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Bank Statement").is_none(), "no tooltip names the source");
 }
 
 type Clicks = Rc<RefCell<Vec<(String, String)>>>;
@@ -311,6 +285,17 @@ fn thumb(shapes: &[egui::Shape], t: &Tokens) -> egui::Pos2 {
 }
 
 #[test]
+fn hovering_the_sources_switch_says_what_the_blue_corners_mean() {
+    let mut h = harness(session(), Services::default());
+    let at = h.get_by_label("Sources").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.run_steps(30);
+    let tip = h.query_by_label_contains("blue corner").expect("the switch's tooltip explains the markers");
+    // It wraps, so a narrow workbook (a split pane) still shows all of it.
+    assert!(tip.rect().width() <= 260.0, "the tooltip wraps: {} wide", tip.rect().width());
+}
+
+#[test]
 fn the_sources_switch_shows_its_state() {
     let mut h = harness(session(), Services::default());
     let t = Tokens::light();
@@ -413,7 +398,7 @@ fn the_fill_handle_still_wins_over_a_diagonal_neighbours_marker() {
 }
 
 #[test]
-fn turning_the_inspector_off_hides_markers_tint_and_tips_and_clicks_open_nothing() {
+fn turning_the_inspector_off_hides_markers_and_tint_and_clicks_open_nothing() {
     let (mut h, clicks) = with_clicks();
     let t = Tokens::light();
     select(&mut h, "B2");
@@ -421,10 +406,6 @@ fn turning_the_inspector_off_hides_markers_tint_and_tips_and_clicks_open_nothing
     h.run_steps(2);
     assert!(marks(&h, t.sourced_mark).is_empty(), "no markers");
     assert!(rects(&h, t.source_selected_fill).is_empty(), "no tint");
-    let at = marker_center(&h, "D2");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(h.state().grid.source_tip, None, "no tooltip on a hidden marker");
     let at = cell_rect(&h, "D2").center();
     click(&mut h, at);
     assert!(clicks.borrow().is_empty(), "a click on a linked cell only selects it");
@@ -434,7 +415,7 @@ fn turning_the_inspector_off_hides_markers_tint_and_tips_and_clicks_open_nothing
 }
 
 #[test]
-fn a_host_that_does_not_show_sources_gets_no_switch_markers_tint_tips_or_clicks() {
+fn a_host_that_does_not_show_sources_gets_no_switch_markers_tint_or_clicks() {
     assert!(!Chrome::default().sources, "off unless the host turns it on");
     let (mut h, clicks) = with_clicks();
     h.state_mut().chrome = Chrome::default();
@@ -444,10 +425,6 @@ fn a_host_that_does_not_show_sources_gets_no_switch_markers_tint_tips_or_clicks(
     assert!(h.query_by_label("Sources").is_none(), "no Sources switch in the sheet-tab bar");
     assert!(marks(&h, t.sourced_mark).is_empty(), "no markers");
     assert!(rects(&h, t.source_selected_fill).is_empty(), "no tint");
-    let at = marker_center(&h, "D2");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(h.state().grid.source_tip, None, "no tooltip");
     let at = cell_rect(&h, "D2").center();
     click(&mut h, at);
     assert!(clicks.borrow().is_empty(), "a click on a linked cell only selects it");
@@ -463,13 +440,16 @@ fn a_host_that_does_not_show_sources_gets_no_switch_markers_tint_tips_or_clicks(
 fn the_sources_strings_are_translated() {
     use gridcraft_ui_egui::i18n::Language;
     for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
-        for text in ["Sources", "Clear Sources", "Source Inspector: show cell sources"] {
+        for text in ["Sources", "Clear Sources", SOURCES_SWITCH_TIP] {
             assert!(!language.tr(text).is_empty(), "{} {text}", language.code());
         }
     }
     assert_eq!(Language::De.tr("Sources"), "Quellen");
     assert_eq!(Language::Ja.tr("Clear Sources"), "ソースのクリア");
-    assert_eq!(Language::Es.tr("Source Inspector: show cell sources"), "Inspector de fuentes: mostrar las fuentes de las celdas");
+    assert_eq!(
+        Language::Es.tr(SOURCES_SWITCH_TIP),
+        "Los números con una esquina azul tienen una fuente. Haga clic en uno para ver de dónde procede."
+    );
 }
 
 #[test]
@@ -510,37 +490,15 @@ fn markers_are_painted_in_the_top_left_corner_in_normal_view_only() {
 }
 
 #[test]
-fn page_layout_view_has_no_marker_to_hover() {
-    let mut h = harness(session(), Services::default());
-    h.state_mut().run("view.pageLayout", json!({})).unwrap();
-    h.run_steps(4);
-    let at = {
-        let app = h.state();
-        let sheet = app.session.active().unwrap().wb.active().unwrap();
-        let geo = app.grid.geo.clone().unwrap();
-        source_marks::marker_rect(&geo, sheet, CellRef::parse("B2").unwrap()).unwrap().center()
-    };
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(h.state().grid.source_tip, None);
-}
-
-#[test]
 fn a_linked_label_beside_a_linked_figure_shows_nothing() {
     let mut s = session();
     s.execute("cell.set", json!({"cell": "A2", "input": "Beginning Balance"})).unwrap();
     s.execute("source.set", json!({"range": "A2", "links": [[{"file": STATEMENT, "locator": "page:1"}]]})).unwrap();
     let mut h = harness(s, Services::default());
     let t = Tokens::light();
-    let wb = &h.state().session.active().unwrap().wb;
-    assert_eq!(source_marks::tip(wb, 0, CellRef::parse("A2").unwrap()), None, "no tooltip for a label");
     let blue = marks(&h, t.sourced_mark);
     assert!(blue.contains(&marker(&h, "B2").min), "the figure beside it is blue");
     assert!(!blue.contains(&marker(&h, "A2").min), "the label has no marker");
-    let at = marker_center(&h, "A2");
-    h.input_mut().events.push(Event::PointerMoved(at));
-    h.run_steps(2);
-    assert_eq!(tip_shown(&h), None);
     select(&mut h, "A2");
     assert!(rects(&h, t.source_selected_fill).is_empty(), "no tint for a label");
     assert!(h.state().session.active().unwrap().wb.active().unwrap().sources.contains_key(&CellRef::parse("A2").unwrap()), "the link stays");

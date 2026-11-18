@@ -93,7 +93,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "清除超链接",
         "Sources" => "来源",
         "Clear Sources" => "清除来源",
-        "Source Inspector: show cell sources" => "来源检查器：显示单元格来源",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => "带蓝色角标的数字有来源。点击数字即可查看其出处。",
         "AutoSum" => "自动求和",
         "Flash\nFill" => "快速\n填充",
         "Flash Fill" => "快速填充",

@@ -94,7 +94,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Golire hyperlinkuri",
         "Sources" => "Surse",
         "Clear Sources" => "Golire surse",
-        "Source Inspector: show cell sources" => "Inspector surse: afișare surse celule",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Numerele cu un colț albastru au o sursă. Faceți clic pe unul pentru a vedea de unde provine."
+        }
         "AutoSum" => "Însumare automată",
         "Flash\nFill" => "Completare\nrapidă",
         "Flash Fill" => "Completare rapidă",

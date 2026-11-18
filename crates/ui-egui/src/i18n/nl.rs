@@ -92,7 +92,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Hyperlinks wissen",
         "Sources" => "Bronnen",
         "Clear Sources" => "Bronnen wissen",
-        "Source Inspector: show cell sources" => "Broncontrole: celbronnen weergeven",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Getallen met een blauwe hoek hebben een bron. Klik op een getal om te zien waar het vandaan komt."
+        }
         "AutoSum" => "AutoSom",
         "Flash\nFill" => "Automatisch\ninvullen",
         "Flash Fill" => "Automatisch invullen",
