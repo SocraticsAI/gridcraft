@@ -86,7 +86,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Hyperlinks" => "Vymazat hypertextové odkazy",
         "Sources" => "Zdroje",
         "Clear Sources" => "Vymazat zdroje",
-        "Source Inspector: show cell sources" => "Kontrola zdrojů: zobrazit zdroje buněk",
+        "Numbers with a blue corner have a source. Click one to see where it came from." => {
+            "Čísla s modrým rohem mají zdroj. Kliknutím na číslo zobrazíte, odkud pochází."
+        }
         "AutoSum" => "Automatický\nsoučet",
         "Flash\nFill" => "Dynamické\ndoplňování",
         "Flash Fill" => "Dynamické doplňování",

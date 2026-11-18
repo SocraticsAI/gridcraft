@@ -93,7 +93,10 @@ pub(super) const CORE: &[(&str, &str)] = &[
     ("Clear Hyperlinks", "ハイパーリンクのクリア"),
     ("Sources", "ソース"),
     ("Clear Sources", "ソースのクリア"),
-    ("Source Inspector: show cell sources", "ソース インスペクター: セルのソースを表示"),
+    (
+        "Numbers with a blue corner have a source. Click one to see where it came from.",
+        "青い角のある数値にはソースがあります。クリックすると、どこから来たかを確認できます。",
+    ),
     ("AutoSum", "オート SUM"),
     ("Flash\nFill", "フラッシュ フィル"),
     ("Flash Fill", "フラッシュ フィル"),

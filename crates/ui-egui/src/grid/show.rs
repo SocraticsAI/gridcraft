@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: the Source Inspector (cell source markers, the active linked cell's tint, the source tooltip). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: the Source Inspector (cell source markers, the active linked cell's tint). See MODIFICATIONS.md.
 use super::Trace;
 use super::cursor::update_cursor;
 use super::editor::{in_cell_editor, list_picker, validation_arrow};
@@ -788,31 +788,6 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     }
     if let Some(o) = &app.grid.macro_overlay {
         crate::macro_editor::paint_overlay(p, geo, sh, o);
-    }
-    // Source tooltip of a marker (worked out once per document version and cell, never while
-    // painting cells).
-    let marker = match ui.ctx().pointer_hover_pos() {
-        Some(pos)
-            if app.sources_shown() && app.editor.is_none() && app.grid.drag == Drag::None && ui.ctx().layer_id_at(pos) == Some(ui.layer_id()) =>
-        {
-            let pos = geo.mirror_pos(pos);
-            crate::source_marks::hit(geo, wb, si, sh, pos)
-        }
-        _ => None,
-    };
-    if let (Some(c), Some((uid, revision))) = (marker, app.session.active().map(|d| (d.uid, d.revision))) {
-        let key = (uid, revision, si, c);
-        if app.grid.source_tip.as_ref().is_none_or(|(k, _)| *k != key) {
-            app.grid.source_tip = Some((key, crate::source_marks::tip(wb, si, c)));
-        }
-        if let Some((_, Some(text))) = &app.grid.source_tip {
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("source_tip"), egui::PopupAnchor::Pointer).show(|ui| {
-                ui.label(text.as_str());
-            });
-        }
-    } else {
-        // Nothing to name: the last tooltip is gone (and stays gone with the inspector off).
-        app.grid.source_tip = None;
     }
     // Trace Precedents, Trace Dependents and Trace Error arrows.
     if let Some(trace) = &app.grid.trace

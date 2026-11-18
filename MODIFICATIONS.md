@@ -59,11 +59,13 @@ carries a notice on its first line.
    Source links are part of what sheet protection holds still: setting or clearing one on a locked cell of a
    protected sheet is refused, while the row and column edits protection allows still carry links along.
    On screen, only when the host sets the new `Chrome::sources` (off by default, so the tab bar is then
-   upstream's): a linked hard-coded number carries a small blue marker in its top-left corner, with a
-   tooltip naming its source, and is tinted while it is the active cell; a plain click on it raises
+   upstream's): a linked hard-coded number carries a small blue marker in its top-left corner (no
+   tooltip: the host shows the source on a click, so a hover never reads as the answer), and is tinted while it is the active cell; the pointer over it is a hand (with no modifier held, and not on a
+   hyperlink, which a click follows instead), and a plain click on it raises
    `UiRequest::SourceClick` (sheet, cell and its rectangle), passed to the host's `Services::source_click`; a
-   Sources switch in the sheet-tab bar, at the start of the horizontal scrollbar's share, runs the UI command
-   `view.sourceInspector` (on by default, saved in `UiState`) and turns markers, tint, tooltip and click off.
+   Sources switch in the sheet-tab bar, at the start of the horizontal scrollbar's share (its tooltip says what the blue
+   corners mean and that a click shows the source), runs the UI command
+   `view.sourceInspector` (on by default, saved in `UiState`) and turns markers, tint and click off.
    A workbook's view options (File › Options › Advanced, saved in the file) never hide it: with the sheet tabs
    hidden it starts the bar, with the horizontal scroll bar hidden it follows New Sheet, and with both hidden the
    bar stays for it alone.
@@ -72,15 +74,15 @@ carries a notice on its first line.
    **API changes** for a host taking this fork: `Sheet::sources` (`Arc<SourceLinks>`; change it through
    `Sheet::sources_mut` / `remove_sources_in`), `SourceLink::file` (`Arc<str>`), `Chrome::sources`,
    `UiRequest::SourceClick` (a new variant: an exhaustive `match` on `UiRequest` needs an arm),
-   `Services::source_click`, `Ctx::sources_moved`, `UiState::source_inspector` and `GridState::source_tip` are new public items or fields, so struct literals built outside their constructors need
+   `Services::source_click`, `Ctx::sources_moved` and `UiState::source_inspector` are new public items or fields, so struct literals built outside their constructors need
    them. Files: `crates/model` (`src/{lib,sheet}.rs`, the new `src/source_link.rs`), `crates/engine`
    (`src/{cmd,io,lib}.rs`, `src/macros/run.rs` (a macro step's `SourceClick` is ignored), `src/cmd/controls.rs`
    (so is a button command's), the new `src/source_state.rs`, `src/cmd/{edit,format,sheet}.rs`,
    `src/cmd/data/{sort,tools}.rs`, `src/cmd/edit/{clipboard,paste_special}.rs`, `src/cmd/insert/table.rs`, the
    new `src/cmd/source.rs`, `tests/it/command_sequence_fuzz.rs`, which checks every link stays on the value it
    was set on), `crates/xlsx` (`src/{lib,read,sheet_read,write}.rs`, `src/passthrough/{read,write}.rs`, the new
-   `src/sources.rs`, `src/tests/passthrough_tests.rs`) and `crates/ui-egui` (`src/{app,control,grid,lib,paper_view,services,tabs,theme,widgets}.rs`,
-   `src/app/commands.rs`, `src/grid/{interact,quadrant,show}.rs`, `src/ribbon/home.rs`, `src/i18n/*.rs`
+   `src/sources.rs`, `src/tests/passthrough_tests.rs`) and `crates/ui-egui` (`src/{app,control,lib,paper_view,services,tabs,theme,widgets}.rs`,
+   `src/app/commands.rs`, `src/grid/{cursor,interact,quadrant,show}.rs`, `src/ribbon/home.rs`, `src/i18n/*.rs`
    (`ja.rs` is the master list), the new `src/source_marks.rs` and `tests/source_links.rs`). Not
    proposed upstream.
 4. **Keyboard shortcut query for the host** (2026). A new `keymap::is_shortcut(key, physical, modifiers, mac)`
@@ -93,6 +95,12 @@ carries a notice on its first line.
    `ribbon/shortcuts.rs`'s `action`, which `shortcut` and `is_shortcut` both read; what each key does is
    unchanged. Files: `crates/ui-egui` (`src/{grid,keymap,ribbon}.rs`, `src/grid/keyboard.rs`,
    `src/ribbon/shortcuts.rs`, `tests/it/keyboard_shortcuts.rs`). Meant for upstream.
+5. **Formula bar that stays put while selecting** (2026). `Chrome` gains `formula_bar_fits_selection`, on by
+   default (upstream's behaviour: the collapsed bar grows to show the selected cell's lines, up to five). A host
+   that turns it off keeps the collapsed bar one line while cells are only selected, so clicking a cell never moves
+   the grid; it still grows while a cell is edited, and the chevron still expands it. **API change**: a new public
+   field on `Chrome`, so a struct literal built without `..Chrome::default()` needs it. Files: `crates/ui-egui`
+   (`src/{formula_bar,services}.rs`, the new `tests/formula_bar_selection.rs`). Not proposed upstream.
 
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The

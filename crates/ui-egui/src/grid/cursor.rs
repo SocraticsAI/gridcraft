@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a hand over a linked number, where a plain click shows its source. See MODIFICATIONS.md.
 use gridcraft_engine::model::ObjKind;
 
 use super::geo::Geo;
@@ -61,6 +62,14 @@ fn drag_cursor(drag: &Drag, rtl: bool) -> Option<CursorIcon> {
     }
 }
 
+/// Whether a plain click at `p` would show a source: a linked number with no hyperlink (a hyperlink
+/// is followed instead), while the Source Inspector shows sources (`source_marks::linked_at`).
+fn links_to_source(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> bool {
+    let Some(si) = app.session.active().map(|d| d.wb.active_sheet()) else { return false };
+    let c = geo.cell_at(sh, p);
+    !sh.hyperlinks.contains_key(&c) && crate::source_marks::linked_at(app, geo, si, sh, c).is_some()
+}
+
 /// The cursor over the grid when no drag owns it: freeze bars, header edges, the fill handle, cells.
 fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, pointer: &egui::PointerState, geo: &Geo, sh: &Sheet, p: Pos2) {
     let (freeze_cols, freeze_rows) = freeze_handles(geo);
@@ -102,6 +111,9 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         }
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
+    } else if in_cells && !mods.any() && links_to_source(app, geo, sh, p) {
+        // Where a plain click shows the cell's source (`interact.rs`), the hand says so.
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
     } else if in_cells {
         ctx.set_cursor_icon(CursorIcon::Cell);
     } else if in_col_header {
