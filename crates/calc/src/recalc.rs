@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: calculating only the formulas a file saved no result for. See MODIFICATIONS.md.
 //! Dependency graph and recalculation.
 //!
 //! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
@@ -281,6 +282,46 @@ impl Calc {
         }
         let all: Vec<Key> = self.graph.nodes.keys().copied().collect();
         self.run(wb, all, true);
+    }
+
+    /// Calculates only the formulas whose saved result is [`Value::Empty`], reading every other
+    /// formula's saved result as a fixed input (errors, empty text, volatile functions and unknown
+    /// functions included). Saved results are not checked for freshness.
+    ///
+    /// This version keeps no saved array results (the XLSX reader drops a formula's spilled values),
+    /// so a workbook holding an array formula or a Python cell must be opened with
+    /// [`Self::recalc_all`] instead; this method calculates such cells like any other missing one.
+    ///
+    /// The full dependency graph is rebuilt before returning, so a later [`Self::cells_changed`]
+    /// recalculates what an edit reaches, saved results included.
+    pub fn recalc_missing(&mut self, wb: &mut Workbook) {
+        self.graph = Graph::default();
+        for (si, sheet) in wb.sheets.iter().enumerate() {
+            for (c, cell) in sheet.cells.iter() {
+                if cell.py.is_some() {
+                    // Laid out from its kept result, as in `rebuild`; Python doesn't run.
+                    self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
+                } else if cell.value.is_empty()
+                    && let Some(f) = &cell.formula
+                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents(wb, si, e))
+                {
+                    // The formulas `rebuild` would put in the graph, less those with a saved result.
+                    self.graph.insert((si, c), Node { areas, dynamic });
+                }
+            }
+        }
+        self.graph.settle();
+        let missing: Vec<Key> = self.graph.nodes.keys().copied().collect();
+        self.circular.clear();
+        self.run(wb, missing, false);
+        let detected = std::mem::take(&mut self.circular);
+        self.rebuild(wb);
+        // A loop found while calculating may run through references the rebuilt graph can't see.
+        for key in detected {
+            if !self.circular.contains(&key) {
+                self.circular.push(key);
+            }
+        }
     }
 
     /// Updates the graph for cells whose content changed and recalculates what depends on them.

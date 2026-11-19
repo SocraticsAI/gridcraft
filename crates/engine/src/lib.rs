@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, cell source links, and opening from saved formula results. See MODIFICATIONS.md.
 //! The GridCraft engine façade.
 //!
 //! Every user-visible action is a command with a stable id (`cell.set`, `home.bold`,
@@ -307,6 +307,15 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
+/// Whether `wb` holds a cell whose result can spill: an array formula (dynamic or entered as a
+/// legacy array) or a Python cell. See [`DocState::recalculates_on_open`].
+fn has_array_results(wb: &Workbook) -> bool {
+    wb.sheets.iter().any(|sheet| {
+        !sheet.spill_ranges.is_empty()
+            || sheet.cells.iter().any(|(_, cell)| cell.py.is_some() || cell.formula.as_ref().is_some_and(|f| f.dynamic || f.array.is_some()))
+    })
+}
+
 impl DocState {
     /// A document for `wb`, which came from where `trust` says: [`Trust::FromFile`] for anything
     /// read from bytes (a file, a download, a recovery copy), [`Trust::Local`] only for a workbook
@@ -315,6 +324,28 @@ impl DocState {
         let mut calc = Calc::new();
         calc.recalc_all(&mut wb);
         Self::with_calc(wb, calc, path, title, trust)
+    }
+    /// Opens a workbook from its saved formula results, calculating only the formulas that have
+    /// none ([`Calc::recalc_missing`]). The full dependency graph is kept for later edits. Saved
+    /// results are not checked for freshness; [`Self::new`] recalculates everything. A workbook
+    /// read from a file goes through [`Self::from_file`], which picks between the two.
+    pub fn from_cached(mut wb: Workbook, path: Option<String>, title: String, trust: Trust) -> DocState {
+        let mut calc = Calc::new();
+        calc.recalc_missing(&mut wb);
+        Self::with_calc(wb, calc, path, title, trust)
+    }
+    /// A document for a workbook read from a file: recalculated in full ([`Self::new`]) when
+    /// [`Self::recalculates_on_open`] says so, otherwise from its saved results
+    /// ([`Self::from_cached`]), as Excel opens a file.
+    pub fn from_file(wb: Workbook, path: Option<String>, title: String, trust: Trust, recalculate: Option<bool>) -> DocState {
+        if Self::recalculates_on_open(&wb, recalculate) { Self::new(wb, path, title, trust) } else { Self::from_cached(wb, path, title, trust) }
+    }
+    /// Whether opening `wb` recalculates every formula: as `recalculate` asks, or else as the file
+    /// asks (`fullCalcOnLoad`). A workbook holding an array formula or a Python cell is always
+    /// recalculated, `recalculate: Some(false)` included: the XLSX reader drops a formula's
+    /// spilled values, so they have no saved results to keep.
+    pub fn recalculates_on_open(wb: &Workbook, recalculate: Option<bool>) -> bool {
+        recalculate.unwrap_or(wb.calc.full_calc_on_load) || has_array_results(wb)
     }
     /// A workbook as its file saved it: the dependency graph is built but nothing is
     /// evaluated, so every value is the one the file holds until an edit reaches it. `trust`

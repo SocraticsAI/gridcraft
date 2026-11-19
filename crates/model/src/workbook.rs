@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a workbook's request to recalculate on open. See MODIFICATIONS.md.
 //! Workbooks.
 
 use std::sync::Arc;
@@ -85,6 +86,11 @@ impl WorkbookView {
 /// File › Options › Formulas › Calculation options, stored per workbook (`<calcPr>`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalcSettings {
+    /// The file asks to be recalculated in full when it is opened (`<calcPr fullCalcOnLoad="1"/>`).
+    /// An explicit choice when opening overrides it; the XLSX writer sets it on its own for formulas
+    /// without saved results.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_calc_on_load: bool,
     pub mode: CalcMode,
     /// Enable iterative calculation: circular references are calculated repeatedly instead of
     /// reporting an error.
@@ -104,6 +110,7 @@ pub struct CalcSettings {
 impl Default for CalcSettings {
     fn default() -> Self {
         CalcSettings {
+            full_calc_on_load: false,
             mode: CalcMode::Automatic,
             iterative: false,
             max_iterations: Self::DEFAULT_ITERATIONS,
@@ -675,5 +682,23 @@ mod tests {
         assert!(many.windows(2).all(|w| w[0] < w[1]), "ascending without repeats");
         assert!(!many.contains(&0) && !many.contains(&(u32::MAX - 1)) && !many.contains(&u32::MAX));
         assert_eq!(wb.free_object_ids(0), Vec::<u32>::new());
+    }
+}
+
+/// Older native workbooks omit the inactive request; leaving it out keeps their saved bytes stable.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[cfg(test)]
+mod calc_hint_tests {
+    use super::CalcSettings;
+
+    #[test]
+    fn native_json_retains_an_explicit_full_calculation_request() {
+        let original = CalcSettings { full_calc_on_load: true, ..CalcSettings::default() };
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let restored: CalcSettings = serde_json::from_slice(&bytes).unwrap();
+        assert!(restored.full_calc_on_load, "omitting the false default must not drop an active request");
     }
 }

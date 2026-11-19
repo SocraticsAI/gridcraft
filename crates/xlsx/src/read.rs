@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: cell source links, and a workbook's request to recalculate on open. See MODIFICATIONS.md.
 //! Reading the workbook part and everything hanging off it.
 
 use std::collections::{HashMap, HashSet};
@@ -223,6 +223,7 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
     }
     wb.date_system = cx.date_system;
     if let Some(c) = xml.child("calcPr") {
+        wb.calc.full_calc_on_load = c.flag("fullCalcOnLoad", false);
         wb.calc.mode = match c.attr("calcMode") {
             Some("manual") => CalcMode::Manual,
             Some("autoNoTable") => CalcMode::AutomaticExceptTables,

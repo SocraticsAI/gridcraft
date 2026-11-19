@@ -93,6 +93,29 @@ carries a notice on its first line.
    `ribbon/shortcuts.rs`'s `action`, which `shortcut` and `is_shortcut` both read; what each key does is
    unchanged. Files: `crates/ui-egui` (`src/{grid,keymap,ribbon}.rs`, `src/grid/keyboard.rs`,
    `src/ribbon/shortcuts.rs`, `tests/it/keyboard_shortcuts.rs`). Meant for upstream.
+5. **Opening from saved formula results** (2026). Opening a workbook keeps the formula results its file
+   saved, as Excel does, and calculates only the formulas that saved none, instead of recalculating every
+   formula: a 22 MB model with 1.2M formulas took 129 s to open on the desktop and 323 s as WebAssembly (in the
+   browser the page froze until its connection dropped), and opens in 13 s natively and 19 s in the browser this way. A file that asks for a full recalculation on open (`<calcPr fullCalcOnLoad="1"/>`,
+   now read into `CalcSettings::full_calc_on_load`) gets one, and so does any workbook holding an array formula
+   (dynamic or legacy) or a Python cell, because this version's reader drops a formula's spilled values and
+   there would be nothing saved to keep. Saved results are not checked for freshness: a volatile function
+   (`TODAY`, `RAND`, `CELL`) keeps its saved value until Calculate Now, as it already did between
+   recalculations (this engine re-evaluates a volatile function only on a full recalculation, where Excel
+   also does on open), and a function the engine doesn't have keeps
+   the result the file saved. An edit recalculates what it reaches, saved results included. A call to a function
+   the engine doesn't know now depends on its arguments only, unless a defined name of the workbook has its name,
+   so an unrelated edit no longer recalculates it into `#NAME?`. `file.open` takes `{recalculate: true}` for the old
+   behaviour (and `false` to keep saved results when the file asks for a recalculation). **API additions** for a
+   host: `Calc::recalc_missing`, `DocState::from_cached`, `DocState::from_file` (what `file.open` uses; Ares
+   opens workbooks through it) and `DocState::recalculates_on_open`, and the new `CalcSettings::full_calc_on_load`
+   field (struct literals need it). This carries the part of
+   [storytold/gridcraft#2824](https://github.com/storytold/gridcraft/pull/2824) (open, not merged) that concerns
+   ordinary formulas, under its names, adapted to v0.19.1; that change also keeps saved array results and adds
+   info-bar notices, which this one doesn't. Drop this change for #2824 once a release we take includes it.
+   Files: `crates/calc` (`src/recalc.rs`, `src/eval/special.rs`), `crates/engine` (`src/lib.rs`, `src/cmd/file.rs`,
+   `src/tests.rs`, `tests/it/main.rs`, the new `tests/it/cached_open.rs`), `crates/model` (`src/workbook.rs`) and `crates/xlsx`
+   (`src/read.rs`, `src/tests/roundtrip.rs`).
 
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The

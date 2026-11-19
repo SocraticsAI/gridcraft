@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a call to an unknown function depends on its arguments only. See MODIFICATIONS.md.
 use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value, Workbook};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
@@ -65,7 +66,9 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
             dynamic = true
         }
         Expr::Name(_) | Expr::Struct(_) => dynamic = true,
-        Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => dynamic = true,
+        // Only a workbook-defined name can hide references beyond a call's arguments; any other
+        // unknown function keeps the result saved in the file across unrelated edits.
+        Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) && wb.name(n, sheet).is_some() => dynamic = true,
         // A range ending in a function's result (`A1:INDEX(B1:B9,n)`) covers the cells between
         // the references inside it, not only those references.
         Expr::Binary(BinOp::Range, a, b) if !matches!((&**a, &**b), (Expr::Ref(_), Expr::Ref(_))) => {
