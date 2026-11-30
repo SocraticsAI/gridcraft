@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 use super::read::{map_rel_ids, vml_block_max};
 use super::*;
 
@@ -22,6 +23,11 @@ pub struct KeptOut {
 }
 
 impl KeptOut {
+    /// Whether a kept part already has this name (any case).
+    pub fn is_taken(&self, name: &str) -> bool {
+        self.used.contains(&name.to_ascii_lowercase())
+    }
+
     /// Reserves a part name GridCraft writes itself, so kept parts don't take it. False when it is
     /// taken.
     pub fn reserve(&mut self, name: &str) -> bool {

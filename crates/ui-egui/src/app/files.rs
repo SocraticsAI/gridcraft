@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and the `Chrome::automate` switch. See MODIFICATIONS.md.
 use super::{Json, Notice, NoticeKind, OpenWindow, SheetApp, clean_error, json};
 
 impl SheetApp {
@@ -9,7 +10,7 @@ impl SheetApp {
             Err(e) if e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) => {
                 self.open_dialog("openPassword", json!({"path": path, "modify": true}))
             }
-            Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
+            Err(e) => self.message = Some((gridcraft_engine::core::brand::name().into(), clean_error(&e))),
         }
         self.after_engine();
     }
@@ -50,10 +51,15 @@ impl SheetApp {
             let dropped = vba.iter().any(|m| m.contains("dropped"));
             let text = if dropped {
                 "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file."
+                    .to_string()
             } else {
-                "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
+                format!(
+                    "This workbook contains VBA macros. {} keeps them when you save as .xlsm, but does not run them.",
+                    gridcraft_engine::core::brand::name()
+                )
             };
-            self.notice = Some(Notice { text: text.into(), kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            self.notice =
+                Some(Notice { text, kind: NoticeKind::Warning, action: self.chrome.automate.then(|| ("What this means".into(), "macros".into())) });
         } else {
             let text = if msgs.len() == 1 {
                 msgs[0].to_string()
@@ -102,7 +108,7 @@ impl SheetApp {
                     self.backstage = None;
                     self.open_dialog("openPassword", json!({"name": name, "base64": b64, "modify": true}));
                 }
-                Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),
+                Err(e) => self.message = Some((gridcraft_engine::core::brand::name().into(), clean_error(&e))),
             }
             self.after_engine();
         }

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: tests for `keymap::is_shortcut`. See MODIFICATIONS.md.
 //! Excel keyboard shortcuts (crate::keymap) dispatched through real egui key events.
 
 use egui::{Event, Key, Modifiers, PointerButton};
@@ -7,7 +8,7 @@ use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::BorderStyle;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::grid::{Geo, SelectionMode};
-use gridcraft_ui_egui::keymap::{Shortcut, lookup};
+use gridcraft_ui_egui::keymap::{Shortcut, is_shortcut, lookup};
 use serde_json::json;
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
@@ -684,4 +685,49 @@ fn mac_control_q_toggles_quick_analysis_and_command_q_does_not() {
     key(&mut h, Key::Q, MAC_CONTROL);
     assert!(h.state().grid.quick_analysis.open.is_none());
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "no alert for a single cell");
+}
+
+#[test]
+fn is_shortcut_covers_every_key_the_grid_takes() {
+    let s = |key: Key, m: Modifiers| is_shortcut(key, Some(key), m, false);
+    // The keymap.
+    assert!(s(Key::Space, Modifiers::SHIFT));
+    assert!(s(Key::Space, CTRL));
+    assert!(s(Key::Equals, Modifiers::ALT));
+    assert!(s(Key::Num4, CTRL_SHIFT));
+    // Command-key shortcuts (ribbon::shortcut).
+    for key in [Key::B, Key::D, Key::R, Key::F, Key::H, Key::K, Key::G, Key::Q, Key::Semicolon, Key::Minus, Key::Num9, Key::Backtick] {
+        assert!(s(key, CTRL), "Ctrl+{key:?}");
+    }
+    assert!(s(Key::Equals, CTRL_SHIFT), "Ctrl+Shift+= inserts");
+    assert!(s(Key::Plus, CTRL), "Ctrl with the numpad's + inserts");
+    // Keys the grid handles itself.
+    for (key, m) in [
+        (Key::ArrowDown, CTRL),
+        (Key::End, CTRL),
+        (Key::Home, Modifiers::NONE),
+        (Key::F2, Modifiers::NONE),
+        (Key::F9, Modifiers::NONE),
+        (Key::F8, Modifiers::ALT),
+        (Key::F8, Modifiers::NONE),
+        (Key::F8, Modifiers::SHIFT),
+        (Key::Enter, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+    ] {
+        assert!(s(key, m), "{key:?} with {m:?}");
+    }
+    // Typing, and the clipboard keys (the grid copies and pastes from Copy, Cut and Paste events, not these).
+    for (key, m) in [
+        (Key::A, Modifiers::NONE),
+        (Key::A, Modifiers::SHIFT),
+        (Key::Space, Modifiers::NONE),
+        (Key::Num4, Modifiers::SHIFT),
+        (Key::End, Modifiers::NONE),
+    ] {
+        assert!(!s(key, m), "{key:?} with {m:?}");
+    }
+    for key in [Key::C, Key::V, Key::X] {
+        assert!(!s(key, CTRL), "Ctrl+{key:?}");
+    }
+    assert!(!s(Key::Q, CTRL_SHIFT), "Ctrl+Shift+Q is not Quick Analysis");
 }

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
@@ -418,7 +419,7 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
                     app.run("formulas.defineName", json!({"name": target}))
                 };
                 if let Err(e) = r {
-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+                    app.message = Some((gridcraft_engine::core::brand::name().into(), crate::clean_error(&e)));
                 }
                 app.grid.ensure_visible = true;
             }

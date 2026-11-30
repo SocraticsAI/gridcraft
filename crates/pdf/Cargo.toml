@@ -1,3 +1,4 @@
+# Modified by Socratics, 2026: depends on gridcraft-core for the product name. See MODIFICATIONS.md.
 [package]
 name = "gridcraft-pdf"
 version.workspace = true
@@ -10,6 +11,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
+gridcraft-core = { workspace = true }
 craft-pdf.workspace = true
 craft-stream-codecs.workspace = true
 harfrust = "=0.12.0"

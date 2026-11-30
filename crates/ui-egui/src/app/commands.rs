@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, the `Chrome::automate` switch, and the Source Inspector (`view.sourceInspector`, source clicks to the host). See MODIFICATIONS.md.
 use super::{
     INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SheetApp, UiRequest, backstage, clamp_interface_scale, clean_error, dialogs,
     formula_locale, i18n, json, now_ms, printing,
@@ -186,7 +187,7 @@ impl SheetApp {
         if e.contains("is not available right now") {
             self.toast = Some((e, now_ms()));
         } else {
-            self.message = Some(("GridCraft".into(), clean_error(&e)));
+            self.message = Some((gridcraft_engine::core::brand::name().into(), clean_error(&e)));
         }
     }
 
@@ -220,7 +221,9 @@ impl SheetApp {
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
             "ui.printSubmit" => self.submit_print(p.clone()),
             "ui.ribbonTab" => {
-                self.ui.ribbon_tab = p.get("tab").and_then(Json::as_str).unwrap_or("Home").to_string();
+                let tab = p.get("tab").and_then(Json::as_str).unwrap_or("Home");
+                let tab = if tab == "Automate" && !self.chrome.automate { "Home" } else { tab };
+                self.ui.ribbon_tab = tab.to_string();
                 Ok(Json::Null)
             }
             "view.collapseRibbon" => {
@@ -262,6 +265,10 @@ impl SheetApp {
             "view.animations" => {
                 self.ui.animations = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.animations);
                 Ok(json!({"on": self.ui.animations}))
+            }
+            "view.sourceInspector" => {
+                self.ui.source_inspector = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.source_inspector);
+                Ok(json!({"on": self.ui.source_inspector}))
             }
             "options.autoComplete" => {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
@@ -384,7 +391,7 @@ impl SheetApp {
         for req in self.session.take_ui_requests() {
             match req {
                 UiRequest::Dialog(name, params) => self.open_dialog(&name, params),
-                UiRequest::Message(m) => self.message = Some(("GridCraft".into(), m)),
+                UiRequest::Message(m) => self.message = Some((gridcraft_engine::core::brand::name().into(), m)),
                 UiRequest::EditCell(text) => {
                     let text = text.map(|text| {
                         self.session
@@ -398,6 +405,13 @@ impl SheetApp {
                 UiRequest::OpenUrl(u) => {
                     if let Some(f) = &self.services.open_url {
                         f(&u);
+                    }
+                }
+                UiRequest::SourceClick { sheet, cell, rect } => {
+                    if let Some(f) = &self.services.source_click {
+                        // UI points to the canvas's CSS pixels: the UI zoom scales points on the page.
+                        let zoom = self.ui.zoom_factor();
+                        f(&sheet, &cell, rect.map(|r| r.map(|v| v * zoom)));
                     }
                 }
             }
@@ -416,6 +430,9 @@ impl SheetApp {
     }
 
     pub fn open_dialog(&mut self, name: &str, params: Json) {
+        if !self.chrome.automate && crate::AUTOMATE_DIALOGS.contains(&name) {
+            return;
+        }
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
             return;

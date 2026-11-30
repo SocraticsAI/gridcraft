@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the `Chrome::automate` switch hides the Automate tab; `shortcut_action` for `keymap::is_shortcut`. See MODIFICATIONS.md.
 //! Title bar (Quick Access Toolbar), ribbon tabs and ribbon groups, and keyboard shortcuts.
 
 use egui::{Align2, Color32, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -37,6 +38,7 @@ use home::home;
 use insert::{draw, insert};
 use page_layout::page_layout;
 use review::review;
+pub(crate) use shortcuts::action as shortcut_action;
 pub(crate) use shortcuts::quick_analysis;
 pub use shortcuts::shortcut;
 pub use title_bar::{MAC_CONTENT_LEFT, MAC_TITLE_BAR, TITLE_LEFT_PAD, title_bar, window_frame};
@@ -69,7 +71,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     if app.chrome.file_tab {
                         file_menu(app, ui);
                     }
-                    let mut tabs: Vec<&str> = TABS.to_vec();
+                    let mut tabs: Vec<&str> = TABS.iter().copied().filter(|tab| app.chrome.automate || *tab != "Automate").collect();
                     let ctx_tabs = contextual_tabs(app);
                     tabs.extend(ctx_tabs.iter());
                     for tab in tabs {
@@ -153,7 +155,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             "Data" => data(app, ui),
                             "Review" => review(app, ui),
                             "View" => view(app, ui),
-                            "Automate" => automate(app, ui),
+                            "Automate" if app.chrome.automate => automate(app, ui),
                             "Table Design" => table_design(app, ui),
                             "Chart Design" => chart_design(app, ui),
                             crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),

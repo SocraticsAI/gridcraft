@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: Clear Sources (with `Chrome::sources`). See MODIFICATIONS.md.
 use super::controls::{
     ComboResult, act, active_style, anchor_keytip, control_keytip, editable_combo, invoke, keytip, list_combo, menu_items, popup_command, sep,
     theme_colors,
@@ -511,17 +512,17 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             keytip(app, ui, sequence, clear.rect.center_bottom());
         }
         egui::Popup::menu(&clear).show(|ui| {
-            menu_items(
-                app,
-                ui,
-                &[
-                    ("Clear All", "edit.clearAll", json!({})),
-                    ("Clear Formats", "edit.clearFormats", json!({})),
-                    ("Clear Contents", "edit.clearContents", json!({})),
-                    ("Clear Comments and Notes", "edit.clearComments", json!({})),
-                    ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
-                ],
-            );
+            let mut items = vec![
+                ("Clear All", "edit.clearAll", json!({})),
+                ("Clear Formats", "edit.clearFormats", json!({})),
+                ("Clear Contents", "edit.clearContents", json!({})),
+                ("Clear Comments and Notes", "edit.clearComments", json!({})),
+                ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
+            ];
+            if app.chrome.sources {
+                items.push(("Clear Sources", "edit.clearSources", json!({})));
+            }
+            menu_items(app, ui, &items);
         });
     });
     let sf = big_button(ui, Icon::SortFilter, "Sort &\nFilter", "Sort & Filter", true);

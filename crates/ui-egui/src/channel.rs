@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! The compiled channel this process belongs to: its OS identity, its window titles and the
 //! version the Help ▸ About and File ▸ Account views show.
 //!
@@ -60,8 +61,13 @@ pub const fn name_for(channel: Channel) -> &'static str {
     }
 }
 
+/// The name this process shows. A stable build shows the host's product name
+/// (`gridcraft_core::brand`), "GridCraft" unless the host set one.
 pub fn name() -> &'static str {
-    name_for(current())
+    match current() {
+        Channel::Stable => gridcraft_engine::core::brand::name(),
+        channel => name_for(channel),
+    }
 }
 
 /// The title of a window that shows no document yet: the channel's own name.

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the Source Inspector's tint of the active linked cell. See MODIFICATIONS.md.
 use super::active_row::paint_active_row;
 use super::cell_paint::{
     Look, MergedArea, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, look, merged_edges, paint_border,
@@ -105,6 +106,9 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) tokens: &'a Tokens,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
+    /// Source Inspector: this cell (an anchor) is filled in `Tokens::source_selected_fill` over its
+    /// own fill and under its text.
+    pub(crate) tint: Option<CellRef>,
 }
 
 /// Paint a worksheet quadrant, including backgrounds, borders, and text.
@@ -199,6 +203,9 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
             p.rect_filled(rect.expand(0.0), 0.0, f);
         } else if in_merge(c).is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
+        }
+        if q.tint == Some(anchor) {
+            p.rect_filled(rect, 0.0, q.tokens.source_selected_fill);
         }
         looks.push((anchor, rect, lk, cfl));
     }

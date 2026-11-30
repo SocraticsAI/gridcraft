@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: translations for cell source links. See MODIFICATIONS.md.
 //! Vietnamese translations for the interface strings in i18n.rs.
 //! Clean-room translations written from the plain meaning of the English labels in natural
 //! Vietnamese spreadsheet and computing terminology; anything absent falls back to English.
@@ -94,6 +95,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear Contents" => "Xóa nội dung",
         "Clear Comments and Notes" => "Xóa nhận xét và ghi chú",
         "Clear Hyperlinks" => "Xóa siêu liên kết",
+        "Sources" => "Nguồn",
+        "Clear Sources" => "Xóa nguồn",
+        "Source Inspector: show cell sources" => "Trình kiểm tra nguồn: hiện nguồn của ô",
         "AutoSum" => "Tổng tự động",
         "AutoSum (⌘⇧T)" => "Tổng tự động (⌘⇧T)",
         "Flash\nFill" => "Điền\nnhanh",

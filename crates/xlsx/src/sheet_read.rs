@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 //! Reading worksheet parts.
 
 use std::collections::HashMap;
@@ -266,7 +267,16 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    keep_array_ranges(cx, name, &mut st);
     Ok((sheet, read_controls))
+}
+
+/// Keeps the sheet's array-formula ranges for the source-link reader, which reads after every
+/// sheet (see `sources::read`).
+fn keep_array_ranges(cx: &mut Ctx<'_>, name: &str, st: &mut RowState) {
+    if !st.dynamic.is_empty() {
+        cx.array_ranges.insert(name.to_string(), std::mem::take(&mut st.dynamic));
+    }
 }
 
 fn apply_craft_sheet_part(
@@ -1122,6 +1132,8 @@ mod tests {
             python: Default::default(),
             chart_parts: vec![],
             cells: 0,
+            sources_parts: vec![],
+            array_ranges: Default::default(),
             shared_formula_bytes: 0,
             legacy_formulas: vec![],
             pivot_charts: vec![],

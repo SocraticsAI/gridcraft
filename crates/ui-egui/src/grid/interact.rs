@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and a click on a linked cell asking the host to show its source. See MODIFICATIONS.md.
 use gridcraft_engine::model::{ObjKind, ObjRef};
 
 use super::editor::validation_arrow;
@@ -585,6 +586,16 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             if p.x < r.left() + r.width() * 0.8 {
                 follow_link(app, &h.target);
             }
+        } else if primary_clicked
+            && !mods.any()
+            && let Some(linked) = crate::source_marks::linked_at(app, geo, wb.active_sheet(), sh, c)
+        {
+            // A plain click on a linked figure selects it and hands it to the host, which shows its source.
+            // A hyperlinked cell follows its link instead.
+            let area = sh.merge_at(linked).map_or_else(|| geo.screen_cell_rect(sh, linked), |m| geo.mirror_rect(geo.range_rect(sh, m)));
+            let rect = Some([area.left(), area.top(), area.width(), area.height()]);
+            app.session.ui_requests.push(gridcraft_engine::UiRequest::SourceClick { sheet: sh.name.clone(), cell: linked.a1(), rect });
+            app.after_engine();
         }
     }
     app.grid.drag = Drag::Select;
@@ -623,7 +634,7 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
                 Ok(_) => return true,
                 Err(e) if e == not_a_value_cell => {}
                 Err(e) => {
-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+                    app.message = Some((gridcraft_engine::core::brand::name().into(), crate::clean_error(&e)));
                     return true;
                 }
             }
@@ -859,7 +870,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                     let mode = if mods.command { "alternate" } else { "series" };
                     match app.run("edit.autoFill", json!({"source": src.a1(), "target": t.a1(), "mode": mode})) {
                         Ok(_) => set_fill_tag(app, src, t),
-                        Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
+                        Err(e) => app.message = Some((gridcraft_engine::core::brand::name().into(), crate::clean_error(&e))),
                     }
                 }
             }
@@ -875,7 +886,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 let src = sel.current();
                 // Dropping on cells that hold data asks first, as in Excel.
                 if to != src.start {
-                    crate::macro_ui::call(app, "GridCraft", "range.move", json!({"range": src.a1(), "to": to.a1()}));
+                    crate::macro_ui::call(app, gridcraft_engine::core::brand::name(), "range.move", json!({"range": src.a1(), "to": to.a1()}));
                 }
             }
             Drag::ResizeCol { col, to: Some(w), .. } => {
@@ -912,7 +923,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             }
             Drag::MoveCols { source, before: Some(before) } => {
                 if let Err(e) = app.run("sheet.moveColumns", json!({"cols": source.a1(), "before": before})) {
-                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+                    app.message = Some((gridcraft_engine::core::brand::name().into(), crate::clean_error(&e)));
                 }
             }
             _ => {}
@@ -932,7 +943,7 @@ fn format_painter_apply(app: &mut SheetApp) {
         if let Some(dest) = dest
             && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
         {
-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+            app.message = Some((gridcraft_engine::core::brand::name().into(), crate::clean_error(&e)));
         }
     }
 }

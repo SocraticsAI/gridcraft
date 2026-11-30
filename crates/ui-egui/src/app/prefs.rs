@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 #[cfg(not(target_arch = "wasm32"))]
 use super::updates_ui;
 use super::{SheetApp, desktop_theme};
@@ -49,7 +50,7 @@ impl SheetApp {
         updates_ui::start(self, true);
         #[cfg(target_arch = "wasm32")]
         {
-            self.message = Some(("GridCraft".into(), "The web version is always the latest release.".into()));
+            self.message = Some((gridcraft_engine::core::brand::name().into(), "The web version is always the latest release.".into()));
         }
     }
 

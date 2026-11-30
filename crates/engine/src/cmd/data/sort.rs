@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 use super::{
     Anchor, AnchorMode, Arc, Cell, CellRef, Comment, EngineError, Formula, Hyperlink, Json, LineInfo, Ordering, RangeRef, Result, Session, Sheet,
     Value, bad, bool_param, col_param, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param, target_sheet,
@@ -190,6 +191,8 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             .collect();
         let mut moved: Vec<(CellRef, Option<Cell>)> = Vec::with_capacity(body.count() as usize);
         let mut pictures = Vec::new();
+        // Links land with their cells; every other cell of the body ends up without one.
+        let mut sources = Vec::new();
         for (dst_i, &src_i) in order.iter().enumerate() {
             for &k in &lanes {
                 let src = line(src_i, k);
@@ -205,6 +208,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 if let Some(picture) = sh.cell_pictures.get(&src) {
                     pictures.push((dst, picture.clone()));
                 }
+                sources.extend(sh.sources.get(&src).map(|link| (dst, link.clone())));
                 moved.push((dst, cell));
             }
         }
@@ -259,6 +263,13 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             shm.hyperlinks.insert(at, h);
         }
         shm.cell_pictures.extend(pictures);
+        shm.remove_sources_in(body, |_| true);
+        // The sort gives each link its row's new address, so the commit mustn't read the value
+        // that moved in under it as the cell having been typed over.
+        let moved_sources: Vec<CellRef> = sources.iter().map(|(c, _)| *c).collect();
+        if !sources.is_empty() {
+            shm.sources_mut().extend(sources);
+        }
         for (i, h) in heights.into_iter().enumerate() {
             let row = body.start.row + i as u32;
             match h {
@@ -292,6 +303,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         for (c, _) in moved {
             cx.changed.push((sheet, c));
         }
+        cx.note_sources_moved(sheet, moved_sources);
         cx.structural = true;
         Ok(Json::Null)
     })?;

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 use super::*;
 
 #[derive(Default)]
@@ -555,7 +556,10 @@ fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_l
     if refresh_on_load {
         s.push_str(" refreshOnLoad=\"1\"");
     }
-    s.push_str(" refreshedBy=\"GridCraft\" createdVersion=\"6\" refreshedVersion=\"6\" minRefreshableVersion=\"3\">");
+    s.push_str(&format!(
+        " refreshedBy=\"{}\" createdVersion=\"6\" refreshedVersion=\"6\" minRefreshableVersion=\"3\">",
+        crate::xml::esc_attr(gridcraft_core::brand::name())
+    ));
     let _ = write!(s, "<cacheSource type=\"worksheet\">{}</cacheSource>", c.source_xml);
     let _ = write!(s, "<cacheFields count=\"{}\">", c.fields.len());
     for f in &c.fields {

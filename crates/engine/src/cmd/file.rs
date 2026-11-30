@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! File menu: new, open, save, close, export, properties, options.
 
 use serde_json::{Value as Json, json};
@@ -108,7 +109,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
-    let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
+    let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::decrypted_notice()).collect();
     if !shown.is_empty() {
         let mut message = shown.iter().take(5).copied().collect::<Vec<_>>().join("\n\n");
         if shown.len() > 5 {
@@ -177,7 +178,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.path = Some(path.clone());
     }
     if distinct_notice {
-        s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
+        s.ui_requests.push(crate::UiRequest::Message(distinct_count_notice()));
     }
     Ok(json!({"path": path, "bytes": bytes.len()}))
 }
@@ -185,6 +186,11 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
 /// file stores a plain Count that only GridCraft's private marker turns back into Distinct Count.
 const DISTINCT_COUNT_NOTICE: &str = "This workbook has a PivotTable with a Distinct Count value field. In the .xlsx file it is stored as a plain Count plus a marker that only GridCraft reads, so Excel's Refresh turns it into a plain count.";
+
+/// [`DISTINCT_COUNT_NOTICE`] with the host's product name (`gridcraft_core::brand`).
+fn distinct_count_notice() -> String {
+    DISTINCT_COUNT_NOTICE.replace(gridcraft_core::brand::DEFAULT_NAME, gridcraft_core::brand::name())
+}
 
 /// Every Distinct Count value field of the workbook, as (sheet, pivot, value) positions.
 fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, usize)> {
@@ -216,7 +222,7 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     // The file name goes into a PivotChart's link to its PivotTable.
     let bytes = crate::io::save_bytes(&d.wb, &name)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
-        s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
+        s.ui_requests.push(crate::UiRequest::Message(distinct_count_notice()));
     }
     Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
 }

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: re-exports `AUTOMATE_DIALOGS` (the `Chrome::automate` switch), and adds the cell source markers and the Source Inspector's switch state. See MODIFICATIONS.md.
 //! GridCraft's egui frontend: an Excel-style window (title bar with Quick Access Toolbar,
 //! ribbon, formula bar, grid, sheet tabs, status bar) over `gridcraft-engine`.
 //!
@@ -58,6 +59,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+pub mod source_marks;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;
@@ -87,7 +89,7 @@ mod services;
 mod state;
 
 pub use clock::{monotonic_ms, now_ms};
-pub use services::{Chrome, Inbox, Services};
+pub use services::{AUTOMATE_DIALOGS, Chrome, Inbox, Services};
 pub use state::{NoticeKind, OpenWindow, SaveAnswer, SheetView};
 pub mod desktop_theme;
 
@@ -127,6 +129,9 @@ pub struct UiState {
     /// Tint the active cell's whole row (File ▸ Options ▸ General), on every sheet and workbook, so
     /// the eye keeps its place across a wide table. A preference: nothing goes into the file.
     pub highlight_active_row: bool,
+    /// Source Inspector (the Sources switch in the sheet-tab bar): markers on linked numbers, and the
+    /// tint of an active linked number. Off hides them; the links stay in the model.
+    pub source_inspector: bool,
     /// AutoSave (the title-bar switch): save saved-to-file .xlsx workbooks shortly after every
     /// change. A preference like the rest of this struct — it stays on across restarts (#1901).
     pub autosave: bool,
@@ -179,6 +184,7 @@ impl Default for UiState {
             animations: true,
             autocomplete: true,
             highlight_active_row: false,
+            source_inspector: true,
             autosave: false,
             recent: vec![],
             keytip_invoke: None,

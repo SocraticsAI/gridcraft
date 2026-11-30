@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the Source Inspector's tint (none in Page Layout view). See MODIFICATIONS.md.
 //! Page Layout view (View › Workbook Views › Page Layout): the sheet drawn as printed pages on a
 //! desk, with rulers, margins, headers and footers.
 //!
@@ -174,6 +175,7 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache) -> Vec<gr
             cf,
             tokens: t,
             active_row,
+            tint: None,
         });
         if !pg.is_data_page(i, j) {
             // "Click to add data" pages: faded until something is typed there.

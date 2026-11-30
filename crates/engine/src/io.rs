@@ -1,9 +1,12 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and a save can leave out cell source links. See MODIFICATIONS.md.
 //! Opening and saving files: XLSX, legacy XLS import, XLSB and ODS data import, SYLK import, CSV/TSV, JSON (debug), HTML export.
 
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{LineIndex, Sheet, Workbook};
+/// What a save leaves out (`save_bytes_with`): `omit_sources` for a copy without cell source links.
+pub use gridcraft_xlsx::WriteOptions;
 
 use crate::{EngineError, Result};
 
@@ -62,6 +65,12 @@ pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
 
+/// [`DECRYPTED_NOTICE`] with the host's product name (`gridcraft_core::brand`): the warning `open` adds
+/// for a decrypted workbook. Compare warnings with this, not the constant.
+pub fn decrypted_notice() -> String {
+    DECRYPTED_NOTICE.replace(gridcraft_core::brand::DEFAULT_NAME, gridcraft_core::brand::name())
+}
+
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].
 pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
@@ -95,7 +104,7 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     }
     let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
     fit_imported_rows(&mut wb);
-    warnings.insert(0, DECRYPTED_NOTICE.into());
+    warnings.insert(0, decrypted_notice());
     Ok((wb, warnings))
 }
 
@@ -133,7 +142,7 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
     match e {
         gridcraft_xlsx::DecryptError::WrongPassword => format!("{WRONG_PASSWORD} Check that Caps Lock is off and try again."),
         gridcraft_xlsx::DecryptError::Unsupported(scheme) => {
-            format!("'{name}' uses {scheme} encryption, which GridCraft can't open yet. Remove the password in Excel and try again.")
+            format!("'{name}' uses {scheme} encryption, which can't be opened yet. Remove the password in Excel and try again.")
         }
         gridcraft_xlsx::DecryptError::Malformed(detail) => format!("We can't open '{name}': the encrypted file is damaged ({detail})."),
     }
@@ -287,7 +296,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     }
     if sniffed == gridcraft_xlsx::Format::LegacyBinary {
         return Err(EngineError::Other(format!(
-            "'{name}' is a legacy binary file but not an Excel workbook (no workbook stream). GridCraft can't open it."
+            "'{name}' is a legacy binary file but not an Excel workbook (no workbook stream), so it can't be opened."
         )));
     }
     // Content wins over the extension: an ODS or XLSB package is imported as what it is,
@@ -377,7 +386,7 @@ fn part_too_large_message(name: &str, part: &str, size: u64) -> String {
         "To open it, save the data as CSV, which keeps only its values."
     };
     format!(
-        "We can't open '{name}': its part {part} unpacks to {size}, over GridCraft's limit of {limit} MB for one part \
+        "We can't open '{name}': its part {part} unpacks to {size}, over the limit of {limit} MB for one part \
          (a guard against damaged or malicious files). {remedy}"
     )
 }
@@ -512,6 +521,25 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
 
 /// Encodes a workbook as `kind`, whatever `path`'s extension says.
 pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8>> {
+    save_bytes_as_with(wb, path, kind, WriteOptions::default())
+}
+
+/// [`save_bytes`], with what to leave out: `omit_sources` saves an `.xlsx` or `.json` copy
+/// without its cell source links (the workbook itself keeps them).
+pub fn save_bytes_with(wb: &Workbook, path: &str, options: WriteOptions) -> Result<Vec<u8>> {
+    let Some(kind) = FileKind::from_path(path) else { return save_bytes(wb, path) };
+    save_bytes_as_with(wb, path, kind, options)
+}
+
+/// [`save_bytes_as`], with what to leave out.
+pub fn save_bytes_as_with(wb: &Workbook, path: &str, kind: FileKind, options: WriteOptions) -> Result<Vec<u8>> {
+    if options.omit_sources && kind == FileKind::Json && wb.sheets.iter().any(|sh| !sh.sources.is_empty()) {
+        let mut copy = wb.clone();
+        for sh in copy.sheets.iter_mut().filter(|sh| !sh.sources.is_empty()) {
+            std::sync::Arc::make_mut(sh).sources = std::sync::Arc::default();
+        }
+        return save_bytes_as_with(&copy, path, kind, WriteOptions::default());
+    }
     let sheet = wb.active_sheet();
     match kind {
         // The extension picks the package kind; only the macro-enabled kinds (.xlsm, .xltm) carry
@@ -524,8 +552,14 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
                 None => named,
             };
             let book = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
-            gridcraft_xlsx::write_xlsx_named_with(named.as_ref().unwrap_or(wb), gridcraft_xlsx::XlsxKind::from_path(path), book, XLSX_FUNCTIONS)
-                .map_err(|e| EngineError::Other(e.to_string()))
+            gridcraft_xlsx::write_xlsx_named_with_options(
+                named.as_ref().unwrap_or(wb),
+                gridcraft_xlsx::XlsxKind::from_path(path),
+                book,
+                XLSX_FUNCTIONS,
+                options,
+            )
+            .map_err(|e| EngineError::Other(e.to_string()))
         }
         FileKind::Xls => {
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))

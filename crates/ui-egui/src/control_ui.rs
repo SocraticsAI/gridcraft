@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a button runs no macro while the host has automation off (`Chrome::automate`). See MODIFICATIONS.md.
 //! Form controls in the window, apart from drawing them: placing a new control (draw it on the
 //! grid, or click for the default size), pressing a button and answering its questions, the
 //! control's context menu (Edit Text, Assign Action, Format Control, Delete), and the Assign
@@ -155,11 +156,27 @@ fn press_binding(app: &SheetApp, params: &Json) -> Option<String> {
     )
 }
 
+/// Whether the button `params` names, on the active sheet, runs a macro.
+fn runs_macro(app: &SheetApp, params: &Json) -> bool {
+    let Some(id) = params.get("id").and_then(Json::as_u64).and_then(|i| u32::try_from(i).ok()) else { return false };
+    let Some(d) = app.session.active() else { return false };
+    d.wb.sheet(d.wb.active_sheet())
+        .and_then(|sh| sh.controls.iter().find(|c| c.id == id))
+        .is_some_and(|c| matches!(c.action, Some(ControlAction::Macro { .. })))
+}
+
 /// Presses a button (`control.press` with `params`). A question (approve the action, or make
 /// room for a macro's output) opens a prompt whose buttons press it again with the answer, bound
 /// to what the question was about (see [`press_binding`]); any other error shows in a message
 /// box.
 pub fn press(app: &mut SheetApp, params: Json) {
+    // A host that turned off automation ([`crate::Chrome::automate`]) runs no workbook macro: the
+    // button comes from the workbook, so a received file could otherwise reach the approval prompt
+    // in a window whose user was never offered macros. A button that runs a command still works.
+    if !app.chrome.automate && runs_macro(app, &params) {
+        app.message = Some(("Button".into(), "This button runs a macro, and macros are turned off here.".into()));
+        return;
+    }
     let bound = press_binding(app, &params);
     let Err(e) = app.run("control.press", params.clone()) else { return };
     let (text, choices) = if let Some(q) = approve_text(&e) {

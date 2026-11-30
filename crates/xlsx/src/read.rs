@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 //! Reading the workbook part and everything hanging off it.
 
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,12 @@ pub struct Ctx<'a> {
     pub chart_parts: Vec<(u32, String)>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
+    /// Cell source-link parts read into the model (normalized names), which the pass-through
+    /// leaves out without reading them again.
+    pub sources_parts: Vec<String>,
+    /// By sheet name, the ranges the sheet's dynamic-array and legacy array formulas fill in the
+    /// file: no cell in one takes a source link.
+    pub array_ranges: std::collections::HashMap<String, Vec<RangeRef>>,
 }
 
 /// The most worksheets read from one workbook (as the XLS reader allows).
@@ -349,6 +356,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
+        sources_parts: vec![],
+        array_ranges: Default::default(),
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
@@ -562,6 +571,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
+    crate::sources::read(&mut cx, &wb_rels, &mut wb);
     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
     if let Some(w) = cx.python.warning() {
         cx.warn(w);

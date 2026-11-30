@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
@@ -557,7 +558,8 @@ fn holds_gridcraft_data(wb: &Workbook, name: &str) -> bool {
 fn refuse_stash_name(wb: &Workbook, p: &Json, name: &str) -> Result<()> {
     if holds_gridcraft_data(wb, name) && !bool_param(p, "force").unwrap_or(false) {
         return Err(EngineError::Other(format!(
-            "'{name}' is a name GridCraft keeps its own data in (stored macros, scripts or views). Pass `force: true` to change it anyway."
+            "'{name}' is a name {} keeps its own data in (stored macros, scripts or views). Pass `force: true` to change it anyway.",
+            gridcraft_core::brand::name()
         )));
     }
     Ok(())

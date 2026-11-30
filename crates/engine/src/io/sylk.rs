@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! SYLK (`.slk`) import. `craft_csv::sylk` reads the file (values, formulas rewritten from R1C1 to
 //! A1, number formats, column widths); this module makes it a one-sheet workbook: formulas parsed
 //! (a formula GridCraft can't parse is skipped and counted), error values recognised, formats
@@ -58,7 +59,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
     }
     let mut warnings = Vec::new();
     if skipped > 0 {
-        warnings.push(format!("{name}: {skipped} SYLK records GridCraft couldn't read were skipped"));
+        warnings.push(format!("{name}: {skipped} SYLK records {} couldn't read were skipped", gridcraft_core::brand::name()));
     }
     Ok((wb, warnings))
 }

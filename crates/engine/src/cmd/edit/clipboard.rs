@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
 use super::{
@@ -151,6 +152,7 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
     dst.spill_ranges.retain(|c, _| !block.contains(*c));
     dst.comments.retain(|c, _| !block.contains(*c));
     dst.hyperlinks.retain(|c, _| !block.contains(*c));
+    dst.remove_sources_in(block, |_| true);
     super::super::data::remove_validation_cells(&mut dst.validations, &[block]);
     dst.merges.retain(|m| !m.intersects(&block));
     if across {
@@ -201,6 +203,10 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
         if let Some(to) = moved(*c) {
             dst.hyperlinks.insert(to, link.clone());
         }
+    }
+    let links: Vec<_> = src.sources.iter().filter_map(|(c, l)| Some((moved(*c)?, l.clone()))).collect();
+    if !links.is_empty() {
+        dst.sources_mut().extend(links);
     }
     let packed_rules = pack_validations(src, &sorted, &shifts, across);
     for (c, comment) in &src.comments {

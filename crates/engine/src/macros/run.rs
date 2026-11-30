@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a step's cell source click (`UiRequest::SourceClick`) is ignored. See MODIFICATIONS.md.
 //! Running a macro.
 //!
 //! 1. **Gate**: every step's command goes through [`macro_policy`]. Denied commands stop the macro
@@ -852,7 +853,8 @@ impl Machine {
             match q {
                 UiRequest::Dialog(name, _) => blocked = Some(format!("{id} would open the {name} dialog; give the step the parameters it needs.")),
                 UiRequest::OpenUrl(_) => blocked = Some(format!("{id} would open a web page, which macros don't do.")),
-                UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
+                // A source click only asks the host to show a cell's source: nothing for a macro to do.
+                UiRequest::EditCell(_) | UiRequest::InsertName(_) | UiRequest::SourceClick { .. } => {}
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
             }
         }

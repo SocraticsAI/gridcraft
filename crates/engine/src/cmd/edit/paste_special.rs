@@ -1,8 +1,37 @@
+// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
 use super::clipboard::What;
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
 };
+
+/// The source link a pasted cell brings from `sc`: the one a cut took from the live sheet, else
+/// the clipboard's.
+fn copied_source(
+    cut_move: bool,
+    moved: &gridcraft_model::SourceLinks,
+    src_sheet: &gridcraft_model::Sheet,
+    sc: CellRef,
+) -> Option<gridcraft_model::SourceLink> {
+    if cut_move { moved.get(&sc) } else { src_sheet.sources.get(&sc) }.cloned()
+}
+
+/// Gives the pasted cell `dest` the link it brings, or none, when the paste brings values.
+fn paste_source(cx: &mut crate::cmd::Ctx, dest_sheet: usize, dest: CellRef, values: bool, link: Option<gridcraft_model::SourceLink>) -> Result<()> {
+    if !values {
+        return Ok(());
+    }
+    let sh = cx.sheet_mut(dest_sheet)?;
+    let Some(link) = link else {
+        sh.remove_sources_in(RangeRef::cell(dest), |_| true);
+        return Ok(());
+    };
+    sh.sources_mut().insert(dest, link);
+    // The pasted link is new at this address, whatever it replaced, so the commit mustn't read
+    // the pasted value under it as a cell typed over.
+    cx.note_sources_moved(dest_sheet, [dest]);
+    Ok(())
+}
 
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
@@ -118,6 +147,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move && (transpose || skip_blanks || tiles_r > 1 || tiles_c > 1) {
         return Err(EngineError::Other("The cut area can only be pasted as it is: paste it without Transpose or Skip Blanks, into one cell.".into()));
     }
+    // A pasted value brings its source link; a pasted reference (Paste Link), a value combined
+    // with what was there (an operation) or one from another workbook (whose links are relative
+    // to its own folder) has none.
+    let pastes_values = matches!(
+        what,
+        What::All | What::AllExceptBorders | What::Formulas | What::FormulasAndNumberFormats | What::Values | What::ValuesAndNumberFormats
+    );
+    let links_follow = !link && op == "none" && same_doc;
     edit(s, |cx| {
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
@@ -133,10 +170,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
+        let mut moved_sources = std::collections::BTreeMap::new();
         if cut_move {
             // Remove the source first (contents and formats), and fix references to it.
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
+            // Links move with their values: none is left on the cut cells.
+            moved_sources = source.sources.iter().filter(|(c, _)| src.contains(**c)).map(|(c, l)| (*c, l.clone())).collect();
+            source.remove_sources_in(src, |_| true);
             let taken = source.take_cells(src);
             // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
             // with the block: the destination is written from the clipboard snapshot taken
@@ -159,6 +200,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let mut held: std::collections::BTreeSet<(u32, u32)> = src_sheet.cells.iter_range(src).map(|(c, _)| offset(c)).collect();
             let side =
                 src_sheet.spill.keys().chain(src_sheet.cell_pictures.keys()).chain(src_sheet.comments.keys()).chain(src_sheet.hyperlinks.keys());
+            let side = side.chain(src_sheet.sources.keys()).chain(moved_sources.keys());
             held.extend(side.chain(moved_formulas.keys()).chain(moved_pictures.keys()).filter(|c| src.contains(**c)).map(|c| offset(*c)));
             held
         };
@@ -168,10 +210,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let mut dest_held: std::collections::BTreeMap<(u32, u32), Vec<(u32, u32)>> = Default::default();
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
-            let held =
-                cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
-                    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                });
+            let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                sh.cells
+                    .iter_range(pasted)
+                    .map(|(c, _)| c)
+                    .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(sh.sources.keys().copied().filter(|c| pasted.contains(*c)))
+            });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
                 let local = (dr % h, dc % w);
@@ -200,6 +245,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     let src_cell = if cut_move { moved_formulas.get(&sc).cloned() } else { src_sheet.cell(sc).cloned() };
                     let src_val = src_sheet.value(sc);
                     let src_picture = if cut_move { moved_pictures.get(&sc) } else { src_sheet.cell_pictures.get(&sc) }.cloned();
+                    let src_source = copied_source(cut_move, &moved_sources, src_sheet, sc);
                     if skip_blanks
                         && src_picture.is_none()
                         && src_val.is_empty()
@@ -388,6 +434,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     if let Some(picture) = new_picture {
                         cx.sheet_mut(dest_sheet)?.cell_pictures.insert(dest, picture);
                     }
+                    paste_source(cx, dest_sheet, dest, pastes_values, src_source.filter(|_| links_follow))?;
                     cx.touch(dest_sheet, dest);
                 }
             }

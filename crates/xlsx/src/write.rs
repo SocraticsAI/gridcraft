@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`, and cell source links. See MODIFICATIONS.md.
 //! Writing a workbook as an XLSX package.
 
 use std::collections::{BTreeMap, HashMap};
@@ -183,6 +184,10 @@ impl Out {
     pub fn default_type(&mut self, ext: &str, ct: &str) {
         self.defaults.entry(ext.to_string()).or_insert_with(|| ct.to_string());
     }
+    /// Whether a part of this name (any case) has been written.
+    pub fn has_part(&self, name: &str) -> bool {
+        self.parts.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+    }
 }
 
 /// Id of the i-th person of `xl/persons/person.xml`: a GUID-shaped, deterministic id (the
@@ -248,7 +253,7 @@ fn append_file_sharing(w: &mut String, wb: &Workbook) {
     // Office needs a userName beside a legacy reservationPassword, so a nameless one gets a placeholder
     // rather than losing the password.
     let legacy = matches!(r.password, Some(gridcraft_model::PasswordHash::Legacy(_)));
-    let name = if r.user_name.is_empty() && legacy { "GridCraft" } else { r.user_name.as_str() };
+    let name = if r.user_name.is_empty() && legacy { gridcraft_core::brand::name() } else { r.user_name.as_str() };
     if !name.is_empty() {
         let _ = write!(w, " userName=\"{}\"", esc_attr(name));
     }
@@ -262,8 +267,8 @@ fn append_file_sharing(w: &mut String, wb: &Workbook) {
     w.push_str("/>");
 }
 
-pub fn write_xlsx(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
-    write_xlsx_named_with(wb, kind, None, functions)
+pub fn write_xlsx(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo, options: crate::WriteOptions) -> Result<Vec<u8>, IoError> {
+    write_xlsx_named_with(wb, kind, None, functions, options)
 }
 
 /// The `<workbookView>` attributes beyond `activeTab`: the window's display settings
@@ -300,7 +305,13 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
     check_sheet_names(wb)
 }
 
-pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+pub fn write_xlsx_named_with(
+    wb: &Workbook,
+    kind: XlsxKind,
+    book_name: Option<&str>,
+    functions: FunctionInfo,
+    options: crate::WriteOptions,
+) -> Result<Vec<u8>, IoError> {
     validate_xlsx_workbook(wb)?;
     let mut out = Out {
         parts: vec![],
@@ -344,6 +355,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
 
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
+    crate::sources::write(wb, &mut out, &mut wb_rels, options);
 
     let names = write_defined_names(wb, &kept, &out.chart_names);
 
@@ -439,7 +451,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     core.push_str("</cp:coreProperties>");
     out.part("docProps/core.xml", Some("application/vnd.openxmlformats-package.core-properties+xml"), core.into_bytes());
     let mut app = String::from(XML_DECL);
-    app.push_str("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>GridCraft</Application>");
+    app.push_str("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>");
+    app.push_str(&esc(gridcraft_core::brand::name()));
+    app.push_str("</Application>");
     if !company.is_empty() {
         let _ = write!(app, "<Company>{}</Company>", esc(&company));
     }
@@ -669,5 +683,5 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
 const METADATA: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<metadata xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xda=\"http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray\"><metadataTypes count=\"1\"><metadataType name=\"XLDAPR\" minSupportedVersion=\"120000\" copy=\"1\" pasteAll=\"1\" pasteValues=\"1\" merge=\"1\" splitFirst=\"1\" rowColShift=\"1\" clearFormats=\"1\" clearComments=\"1\" assign=\"1\" coerce=\"1\" cellMeta=\"1\"/></metadataTypes><futureMetadata name=\"XLDAPR\" count=\"1\"><bk><extLst><ext uri=\"{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}\"><xda:dynamicArrayProperties fDynamic=\"1\" fCollapsed=\"0\"/></ext></extLst></bk></futureMetadata><cellMetadata count=\"1\"><bk><rc t=\"1\" v=\"0\"/></bk></cellMetadata></metadata>";
 /// Writes a workbook with a caller-supplied file name and the default function facts.
 pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>) -> Result<Vec<u8>, IoError> {
-    write_xlsx_named_with(wb, kind, book_name, FunctionInfo::default())
+    write_xlsx_named_with(wb, kind, book_name, FunctionInfo::default(), crate::WriteOptions::default())
 }

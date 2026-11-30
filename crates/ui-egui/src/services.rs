@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: the `Chrome::automate` and `Chrome::sources` switches, and `Services::source_click`. See MODIFICATIONS.md.
 use super::printing;
 
 type PickSave = Box<dyn Fn(&str) -> Option<String>>;
@@ -44,7 +45,15 @@ pub struct Services {
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,
+    /// A linked cell was clicked (sheet name, A1 cell, and where the cell is: left, top, width, height from the
+    /// top left of the app's surface, in logical pixels — `UiRequest::SourceClick`'s UI points times the
+    /// interface size, so CSS pixels of the canvas on the web); the host shows its source.
+    pub source_click: Option<SourceClick>,
 }
+
+/// The host's handler for a click on a linked cell: sheet name, A1 cell, and the cell's rectangle
+/// (see [`Services::source_click`]).
+type SourceClick = Box<dyn Fn(&str, &str, Option<[f32; 4]>)>;
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
@@ -61,10 +70,22 @@ pub struct Chrome {
     /// The ribbon's File tab and the Backstage view it opens (also reached by keyboard and
     /// commands such as `ui.backstage`).
     pub file_tab: bool,
+    /// The ribbon's Automate tab and its dialogs (Macros, Command Palette, Agent Control, Action
+    /// Journal, About), however they are reached: Alt+F8, the VBA notice, `ui.ribbonTab`.
+    pub automate: bool,
+    /// Cell source links on screen: the Sources switch in the sheet-tab bar, the markers, tint, tooltip and click of the Source Inspector, and
+    /// Clear Sources in the ribbon. Off by default: the tab bar is then as upstream draws it, and
+    /// links stay in the workbook and its file without showing.
+    pub sources: bool,
 }
+
+/// The dialogs the Automate tab opens; [`Chrome::automate`] turns them off with it. The macro authoring
+/// dialogs belong here too: a keytip (Alt W M R) and the Automate tab's own buttons open them, and a
+/// host without automation must not let a workbook's macros be recorded or edited.
+pub const AUTOMATE_DIALOGS: [&str; 7] = ["macros", "commandSearch", "agents", "journal", "about", "recordMacro", "macroEditor"];
 
 impl Default for Chrome {
     fn default() -> Self {
-        Chrome { title_bar: true, file_tab: true }
+        Chrome { title_bar: true, file_tab: true, automate: true, sources: false }
     }
 }

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Self-contained extensions (`<extLst><ext>`) of the workbook and its sheets, kept on save.
 //!
 //! An extension is kept only when its URI is on an allowlist of entries that are one element
@@ -135,8 +136,9 @@ fn warn_dropped(cx: &mut Ctx<'_>, owner: &str, list: &[String]) {
     }
     let n = list.len();
     cx.warn(format!(
-        "{owner}: {n} Excel extension{} GridCraft does not model {} dropped ({named})",
+        "{owner}: {n} Excel extension{} {} does not model {} dropped ({named})",
         if n == 1 { "" } else { "s" },
+        gridcraft_core::brand::name(),
         if n == 1 { "was" } else { "were" }
     ));
 }

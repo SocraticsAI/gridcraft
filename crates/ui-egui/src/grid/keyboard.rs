@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: `takes_key`, the keys the grid handles itself, for `keymap::is_shortcut`. See MODIFICATIONS.md.
 use super::geo::Geo;
 use super::interact::object_key;
 use super::menus::is_checkbox;
@@ -310,6 +311,23 @@ fn toggle_selection_mode(app: &mut SheetApp, shift: bool) {
     let target = if shift { SelectionMode::Add } else { SelectionMode::Extend };
     let mode = if app.grid.selection_mode == target { SelectionMode::Off } else { target };
     let _ = app.run("ui.selectionMode", json!({"mode": mode.id()}));
+}
+
+/// Whether the grid acts on this key press itself, in [`keyboard`]'s match after the keymap and before the
+/// Command-key shortcuts: navigation, Enter, Tab, F2, Delete, Backspace, Escape, F9, Alt+F8 and the
+/// Command-key jumps (Ctrl+Home, Ctrl+End, Ctrl+Page Up/Down), and F8 / Shift+F8. Keep it in step with that match.
+/// Space on a checkbox cell and a macro's Ctrl+Shift+letter depend on the workbook, so they aren't here.
+pub(crate) fn takes_key(key: egui::Key, m: egui::Modifiers) -> bool {
+    use egui::Key;
+    match key {
+        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::PageUp | Key::PageDown | Key::Home => true,
+        Key::Enter | Key::Tab | Key::F2 | Key::Delete | Key::Backspace | Key::Escape | Key::F9 => true,
+        Key::End => m.command,
+        Key::F4 => !m.command,
+        // Alt+F8 (Macros), and F8 / Shift+F8 (Extend and Add selection modes) without Command.
+        Key::F8 => m.alt || !m.command,
+        _ => false,
+    }
 }
 
 /// This frame's input events, without those the focused form control took.

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
 //! Automate › Macros in the window: recording (with "Recording · 7 steps" and Stop in the status
 //! bar), running a macro and answering its questions (approve it, make room for its output), the
 //! Macros dialog (macros, Automate scripts and a file's VBA project), Macro Options, the Record
@@ -295,7 +296,14 @@ pub fn shortcut_macro(app: &SheetApp, key: egui::Key) -> Option<String> {
 }
 
 /// Ctrl+Shift+letter on the grid: runs the macro with that shortcut. True when one ran.
+///
+/// A host that turned off automation ([`Chrome::automate`]) runs none: the shortcut comes from the
+/// workbook, so a received file could otherwise take a letter the app itself does not use and reach the
+/// approval prompt, in a window whose user was never offered macros at all.
 pub fn run_shortcut(app: &mut SheetApp, key: egui::Key) -> bool {
+    if !app.chrome.automate {
+        return false;
+    }
     let Some(name) = shortcut_macro(app, key) else { return false };
     run_macro(app, &name);
     true
@@ -514,7 +522,11 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     if vba {
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new("This workbook also has a VBA project. GridCraft keeps it when you save but does not run it.").color(t.text_dim),
+            egui::RichText::new(format!(
+                "This workbook also has a VBA project. {} keeps it when you save but does not run it.",
+                gridcraft_engine::core::brand::name()
+            ))
+            .color(t.text_dim),
         );
     }
     d.values.insert("name".into(), json!(name));
