@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once, and indexes criteria blocks. See MODIFICATIONS.md.
 //! Dependency graph and recalculation.
 //!
 //! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
@@ -1172,6 +1172,9 @@ pub(crate) mod tests {
             assert_eq!(host.results.get(k), Some(&Value::Number((i % 10) as f64 * 2.0 * 200.0)), "D{}", i + 1);
         }
         assert_eq!(host.shared_hits, 2 * 199, "two columns, read once each");
+        // The criteria column was indexed once, at its second use, and the index kept.
+        assert_eq!(host.criteria_indexes.len(), 1);
+        assert!(host.criteria_indexes.values().all(|(_, index)| index.is_some()));
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the

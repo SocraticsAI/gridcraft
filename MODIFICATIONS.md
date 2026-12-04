@@ -126,6 +126,19 @@ carries a notice on its first line.
    11.5 s to 0.7 s. Files: `crates/functions` (`src/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
    `src/recalc/pass_host.rs`, `src/tests.rs`). Meant for upstream.
 
+7. **An index for `=` criteria over shared blocks** (2026). A model with 38,463 SUMIFS, each testing three criteria
+   on every one of 58,646 payroll rows, still took 32 s to recalculate. `CriteriaIndex` files a block's cells by
+   what an equality criterion compares them by: a number by its rounding to 15 significant digits (as
+   `compare_numbers` decides `=`), text by its lower-cased characters, and text that reads as a number under that
+   number too. COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS and MINIFS look up an `=` criterion with a number or plain
+   text there when the host offers an index (`Ctx::criteria_index`), take the shortest list of positions and test
+   only those against their other criteria, in the original order, so sums are added in the same order as before.
+   Wildcards, comparisons, blanks, booleans, errors and a block holding NaN are matched cell by cell. `PassHost`
+   indexes only a block array it shares among formulas (change 6), at the second request, and keeps the array with
+   its index for the pass. That model now recalculates in 1.6 s. Files: `crates/functions` (`src/lib.rs`,
+   `src/criteria.rs`, `src/math/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
+   `src/recalc/pass_host.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as

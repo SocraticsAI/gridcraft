@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`) and indexes criteria blocks (`Host::criteria_index`). See MODIFICATIONS.md.
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
@@ -99,6 +99,16 @@ pub(super) struct PassHost<'a> {
     shared_reads: HashMap<(usize, RangeRef), (u64, std::sync::Arc<Array>)>,
     /// Times `spills` changed in this pass.
     spill_writes: u64,
+    /// Indexes of criteria blocks (`Host::criteria_index`) by array address, each with the array
+    /// it was built from: held here, that array keeps its address for the rest of the pass, so an
+    /// address found here is that array (`Arc::ptr_eq` checks). `None`: the block can't be indexed.
+    pub(super) criteria_indexes: HashMap<usize, (std::sync::Arc<Array>, Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>>)>,
+    /// Times criteria functions asked for an index of an array not indexed yet, by address. An
+    /// array is indexed at its second ask: one read by a single formula is cheaper to scan.
+    criteria_asks: HashMap<usize, u32>,
+    /// The block each array in `shared_reads` was read from, by address: only those arrays, which
+    /// many formulas get, are indexed.
+    shared_addresses: HashMap<usize, (usize, RangeRef)>,
     /// Reads `shared_reads` answered (tests check that formulas reading one block share it).
     #[cfg(test)]
     pub(super) shared_hits: usize,
@@ -142,6 +152,9 @@ impl<'a> PassHost<'a> {
             python: HashMap::default(),
             shared_reads: HashMap::default(),
             spill_writes: 0,
+            criteria_indexes: HashMap::default(),
+            criteria_asks: HashMap::default(),
+            shared_addresses: HashMap::default(),
             #[cfg(test)]
             shared_hits: 0,
         }
@@ -733,9 +746,36 @@ impl Host for PassHost<'_> {
             && self.spill_writes == spill_writes;
         self.cycle |= earlier_cycle;
         if clean && let Value::Array(a) = &value {
+            self.shared_addresses.insert(std::sync::Arc::as_ptr(a) as usize, (sheet, range));
             self.shared_reads.insert((sheet, range), (spill_writes, a.clone()));
         }
         value
+    }
+    fn criteria_index(&mut self, values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>> {
+        // Iterative calculation's blocks change from one iteration to the next; small blocks are
+        // cheaper to scan.
+        if self.iterate || (values.data.len() as u64) < SHARED_READ_CELLS {
+            return None;
+        }
+        let address = std::sync::Arc::as_ptr(values) as usize;
+        if let Some((held, index)) = self.criteria_indexes.get(&address)
+            && std::sync::Arc::ptr_eq(held, values)
+        {
+            return index.clone();
+        }
+        // Only a shared block's array, which every formula reading the block gets.
+        let shared = self.shared_addresses.get(&address).and_then(|key| self.shared_reads.get(key));
+        if !shared.is_some_and(|(_, a)| std::sync::Arc::ptr_eq(a, values)) {
+            return None;
+        }
+        let asks = self.criteria_asks.entry(address).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let index = gridcraft_functions::CriteriaIndex::build(values).map(std::sync::Arc::new);
+        self.criteria_indexes.insert(address, (values.clone(), index.clone()));
+        index
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         let wb = self.wb;

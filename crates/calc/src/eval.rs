@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`) and indexes criteria blocks (`Host::criteria_index`). See MODIFICATIONS.md.
 //! The formula evaluator.
 //!
 //! Expressions evaluate to [`Ev`]: a value, a reference (one or more areas, kept unresolved so
@@ -123,6 +123,12 @@ pub trait Host {
         let data = self.range_values(sheet, range);
         Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
     }
+    /// An index of a criteria block's cells (see [`Ctx::criteria_index`]), when the host keeps one
+    /// for `values`. Hosts that share block arrays among formulas can index the ones that many
+    /// criteria functions read.
+    fn criteria_index(&mut self, _values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
+        None
+    }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
@@ -192,6 +198,9 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn random(&mut self) -> f64 {
         self.ev.host.random()
+    }
+    fn criteria_index(&mut self, values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
+        self.ev.host.criteria_index(values)
     }
     /// Excel's "formula as criteria": the formula is written for the first record, so its relative
     /// references move down to `record`'s row, and the database's labels name its fields.

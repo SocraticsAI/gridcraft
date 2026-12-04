@@ -1,10 +1,11 @@
-// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying; `CriteriaIndex`. See MODIFICATIONS.md.
 //! Excel criteria (COUNTIF, SUMIFS, DCOUNT…) and wildcard matching.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use gridcraft_core::parse::parse_number_text;
-use gridcraft_core::{CellError, Value, compare_numbers, compare_text};
+use gridcraft_core::{Array, CellError, Value, compare_numbers, compare_text};
 
 /// Longest text criterion COUNTIF and its relatives accept, in UTF-16 code units as Excel
 /// counts them (😀 is two units); a longer one is `#VALUE!`.
@@ -69,6 +70,68 @@ impl TextPattern {
         }
         let mut toks = self.toks.iter();
         text.chars().map(lower_char).all(|c| matches!(toks.next(), Some(Tok::Char(p)) if *p == c)) && toks.next().is_none()
+    }
+}
+
+/// What an equality criterion compares a cell by: a number to 15 significant digits (see
+/// [`number_key`]), or text lower-cased character by character as [`TextPattern`] matches it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum IndexKey {
+    Number(u64),
+    Text(String),
+}
+
+/// `=` compares numbers as `compare_numbers` does: equal when they round to the same 15
+/// significant digits (it shortcuts numbers that can't, and `a == b`, which round alike too). The
+/// key is that rounding, with -0 as 0. `None` for NaN, which `compare_numbers` finds equal to
+/// everything: such a criterion or block is matched cell by cell.
+fn number_key(x: f64) -> Option<IndexKey> {
+    if x.is_nan() {
+        return None;
+    }
+    let r = if !x.is_finite() || x == 0.0 { x } else { format!("{x:.14e}").parse().unwrap_or(x) };
+    Some(IndexKey::Number((r + 0.0).to_bits()))
+}
+
+/// A block's cells (row-major positions, ascending) filed by what an equality criterion compares:
+/// each number under its [`number_key`], each text under its lower-cased characters and, when it
+/// reads as a number, under that number too (`=5` accepts the text "5"). The criteria functions
+/// look up `=` criteria here instead of testing every cell, when the host keeps an index of a block
+/// many of them read ([`crate::Ctx::criteria_index`]).
+#[derive(Debug, Default)]
+pub struct CriteriaIndex {
+    buckets: HashMap<IndexKey, Vec<u32>>,
+}
+
+impl CriteriaIndex {
+    /// Files every cell of `values`; `None` when it holds a NaN (see [`number_key`]) or more cells
+    /// than a position holds.
+    pub fn build(values: &Array) -> Option<CriteriaIndex> {
+        let mut buckets: HashMap<IndexKey, Vec<u32>> = HashMap::new();
+        for (i, v) in values.data.iter().enumerate() {
+            let i = u32::try_from(i).ok()?;
+            // A cell holding an array is matched by its first element (`Criterion::matches`).
+            let v: &Value = match v {
+                Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+                other => other,
+            };
+            match v {
+                Value::Number(n) => buckets.entry(number_key(*n)?).or_default().push(i),
+                Value::Text(t) => {
+                    buckets.entry(IndexKey::Text(t.chars().map(lower_char).collect())).or_default().push(i);
+                    if let Some(n) = parse_number_text(t) {
+                        buckets.entry(number_key(n)?).or_default().push(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(CriteriaIndex { buckets })
+    }
+
+    /// The positions `c` accepts, ascending; `None` when `c` isn't an equality the index answers.
+    pub(crate) fn positions(&self, c: &Criterion) -> Option<&[u32]> {
+        Some(self.buckets.get(&c.index_key()?).map_or(&[][..], Vec::as_slice))
     }
 }
 
@@ -204,6 +267,25 @@ impl Criterion {
             Op::Lt | Op::Le => matches!(v, Value::Text(t) if compare_text(t, kept) != Ordering::Greater),
             Op::Gt | Op::Ge => matches!(v, Value::Text(t) if compare_text(t, kept) == Ordering::Greater),
         }
+    }
+
+    /// What a [`CriteriaIndex`] files the cells this criterion accepts under, when it accepts
+    /// exactly the cells filed there: `=` with a number, or with text that has no wildcard.
+    /// `None` for every other criterion, which is matched cell by cell.
+    fn index_key(&self) -> Option<IndexKey> {
+        if self.op != Op::Eq || self.bare_empty {
+            return None;
+        }
+        match &self.operand {
+            Operand::Number(n) => number_key(*n),
+            Operand::Text(p) if !p.wild => Some(IndexKey::Text(p.toks.iter().map(|t| if let Tok::Char(c) = t { *c } else { '?' }).collect())),
+            _ => None,
+        }
+    }
+
+    /// Whether a [`CriteriaIndex`] can answer this criterion.
+    pub(crate) fn indexed(&self) -> bool {
+        self.index_key().is_some()
     }
 
     /// Whether a cell value satisfies the criterion.
