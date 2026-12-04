@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`) and indexes criteria blocks (`Host::criteria_index`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria blocks (`Host::criteria_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
@@ -104,6 +104,9 @@ pub(super) struct PassHost<'a> {
     shared_reads: HashMap<(usize, RangeRef), (u64, std::sync::Arc<Array>)>,
     /// Times `spills` changed in this pass.
     spill_writes: u64,
+    /// Defined names looked up in this pass, by the sheet they were looked up from and the name as
+    /// written: the workbook doesn't change during a pass, so each is found and parsed once.
+    names: HashMap<usize, HashMap<String, Option<crate::eval::NameDef>>>,
     /// Times each block of `SHARED_READ_CELLS` or more was read before it was kept.
     block_reads: HashMap<(usize, RangeRef), u32>,
     /// Indexes of criteria blocks (`Host::criteria_index`) by array address, each with the array
@@ -160,6 +163,7 @@ impl<'a> PassHost<'a> {
             shared_reads: HashMap::default(),
             spill_writes: 0,
             block_reads: HashMap::default(),
+            names: HashMap::default(),
             criteria_indexes: HashMap::default(),
             criteria_asks: HashMap::default(),
             shared_addresses: HashMap::default(),
@@ -764,6 +768,14 @@ impl Host for PassHost<'_> {
             self.shared_reads.insert((sheet, range), (spill_writes, a.clone()));
         }
         value
+    }
+    fn defined_name(&mut self, bare: &str, scope_sheet: usize) -> Option<crate::eval::NameDef> {
+        if let Some(def) = self.names.get(&scope_sheet).and_then(|m| m.get(bare)) {
+            return def.clone();
+        }
+        let def = self.wb.name(bare, scope_sheet).map(crate::eval::NameDef::of);
+        self.names.entry(scope_sheet).or_default().insert(bare.to_string(), def.clone());
+        def
     }
     fn criteria_index(&mut self, values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>> {
         // Iterative calculation's blocks change from one iteration to the next; small blocks are

@@ -3024,3 +3024,26 @@ fn shared_block_reads_see_spills_and_circular_references_as_before() {
     t.set("I7", "0");
     assert_eq!(counts(&t), (Value::Number(1997.0), circ, 1998.0, 1998.0));
 }
+
+/// The same name written on two sheets, each with its own sheet-scoped definition, and a workbook
+/// one used through it: the caches of a rebuild and of a pass keep them apart.
+#[test]
+fn same_named_sheet_names_stay_apart_in_one_rebuild_and_pass() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    define(&mut t, "Local", Some(0), "Sheet1!$A$1", false);
+    define(&mut t, "Local", Some(1), "Data!$A$1", false);
+    define(&mut t, "Twice", None, "Local*2", false);
+    t.set("A1", "3");
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(5.0));
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=Local+Twice")));
+    t.wb.sheet_mut(1).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=Local+Twice")));
+    t.calc.recalc_all(&mut t.wb);
+    let data = |t: &T| t.wb.sheet(1).unwrap().value(c("B1"));
+    assert_eq!((t.num("B1"), data(&t)), (9.0, Value::Number(15.0)));
+    t.set("A1", "4");
+    assert_eq!((t.num("B1"), data(&t)), (12.0, Value::Number(15.0)));
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(6.0));
+    t.calc.cells_changed(&mut t.wb, &[(1, c("A1"))]);
+    assert_eq!((t.num("B1"), data(&t)), (12.0, Value::Number(18.0)));
+}
