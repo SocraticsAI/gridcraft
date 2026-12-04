@@ -148,6 +148,16 @@ carries a notice on its first line.
    full recalculation went from 0.58 s to 0.31 s. Files: `crates/core` (`src/value.rs`), `crates/calc`
    (`src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
 
+9. **Each defined name found and parsed once per recalculation and per graph rebuild** (2026). The evaluator looked
+   up a name in the workbook's list and parsed its definition at every use (twice per row of an 11,679-row
+   INDEX/MATCH block), and rebuilding the graph resolved a name's cells for every formula using it. A pass now
+   asks its host for a name (`Host::defined_name`, `NameDef`), and `PassHost` keeps what it found for the pass;
+   `precedents_with` resolves names through a `NameAreas` kept for one rebuild or one edit. Both are keyed by the
+   sheet the name is used from and the name as written, and hold only for a workbook that doesn't change
+   meanwhile. The databook's full recalculation went from 0.31 s to 0.23 s, and inserting a column from 0.52 s to
+   0.31 s. Files: `crates/calc` (`src/eval.rs`, `src/eval/special.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`,
+   `src/tests.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as
