@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: `Ctx::criteria_index` and `Ctx::lookup_index`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: `Ctx::criteria_index`, `Ctx::multi_criteria_index` and `Ctx::lookup_index`. See MODIFICATIONS.md.
 //! GridCraft worksheet function library.
 //!
 //! Every function is described by a [`FnSpec`] (name, arity, category, which parameters take
@@ -79,7 +79,7 @@ pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
 
-pub use criteria::CriteriaIndex;
+pub use criteria::{CriteriaIndex, MultiCriteriaIndex};
 pub use ets::Timeline;
 pub use lookup::{LookupAxis, LookupIndex};
 pub use stat::{aggregate_values, aggregate_values_k};
@@ -137,6 +137,12 @@ pub trait Ctx {
     /// a criteria block's cells, when the host keeps one for that array (many formulas read it);
     /// `None`: each cell is tested.
     fn criteria_index(&mut self, _values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<CriteriaIndex>> {
+        None
+    }
+    /// For the `*IFS` functions whose criteria are all `=` with a number or plain text: an index of
+    /// their criteria blocks together, when the host keeps one for those arrays; `None`: each
+    /// block is indexed or tested on its own.
+    fn multi_criteria_index(&mut self, _blocks: &[std::sync::Arc<Array>]) -> Option<std::sync::Arc<MultiCriteriaIndex>> {
         None
     }
     /// For the exact lookups (MATCH, VLOOKUP, HLOOKUP, XMATCH, XLOOKUP): an index of an array's

@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: cell source links; a formula is parsed once as it is read. See MODIFICATIONS.md.
 //! Reading worksheet parts.
 
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ use gridcraft_model::{
 };
 
 use crate::IoError;
-use crate::fmla::{from_file, unwrap_google_sheets};
+use crate::fmla::{from_file, from_file_parsed, unwrap_google_sheets};
 use crate::package::{Rel, craft_error};
 use crate::read::Ctx;
 use crate::styles::read_color;
@@ -871,22 +871,28 @@ fn read_craft_formula_text(
     dynamic: bool,
     unwrapped: &mut bool,
 ) -> Option<Formula> {
-    let mut model = from_file(f.text.trim());
+    let (mut model, mut tree) = from_file_parsed(f.text.trim());
     if let Some(known) = cx.known_function
         && let Some(u) = unwrap_google_sheets(&model, known)
     {
         model = u;
+        tree = gridcraft_formula::parse(&model).ok();
         *unwrapped = true;
     }
     let text = model.as_str();
+    // The cell's formula from the tree just parsed: what `Formula::new(text)` gives, without
+    // parsing the text the tree was printed as again.
+    let formula = |tree: Option<Expr>| match tree {
+        Some(e) => Formula::from_expr(e),
+        None => Formula::new(text),
+    };
     match f.kind {
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
             if !text.is_empty() {
-                let expr = gridcraft_formula::parse(text).ok();
-                let cost = shared_cost(text, expr.as_ref());
-                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
-                Some(Formula::new(text))
+                let cost = shared_cost(text, tree.as_ref());
+                st.shared.insert(si, Shared { anchor: pos, expr: tree.clone(), text: text.to_string(), unwrapped: *unwrapped, cost });
+                Some(formula(tree))
             } else {
                 let Some(sh) = st.shared.get(&si) else {
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
@@ -923,7 +929,7 @@ fn read_craft_formula_text(
             if text.is_empty() {
                 return None;
             }
-            let mut fm = Formula::new(text);
+            let mut fm = formula(tree);
             let range = f.range.map(to_range_ref).unwrap_or(RangeRef::cell(pos));
             if !range.is_single() {
                 push_dynamic(st, range);
@@ -941,7 +947,7 @@ fn read_craft_formula_text(
             if text.is_empty() {
                 None
             } else {
-                Some(Formula::new(text))
+                Some(formula(tree))
             }
         }
     }
