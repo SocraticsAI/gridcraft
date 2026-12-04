@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria blocks (`Host::criteria_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria and lookup blocks (`Host::criteria_index`, `Host::lookup_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
 //! The formula evaluator.
 //!
 //! Expressions evaluate to [`Ev`]: a value, a reference (one or more areas, kept unresolved so
@@ -157,6 +157,11 @@ pub trait Host {
     fn criteria_index(&mut self, _values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
         None
     }
+    /// An index of an array's first column or row for the exact lookups (see
+    /// [`Ctx::lookup_index`]), when the host keeps one for `values`.
+    fn lookup_index(&mut self, _values: &Arc<Array>, _axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
+        None
+    }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
@@ -229,6 +234,9 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn criteria_index(&mut self, values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
         self.ev.host.criteria_index(values)
+    }
+    fn lookup_index(&mut self, values: &Arc<Array>, axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
+        self.ev.host.lookup_index(values, axis)
     }
     /// Excel's "formula as criteria": the formula is written for the first record, so its relative
     /// references move down to `record`'s row, and the database's labels name its fields.

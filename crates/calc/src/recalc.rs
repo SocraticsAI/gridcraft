@@ -1182,6 +1182,35 @@ pub(crate) mod tests {
         assert!(host.criteria_indexes.values().all(|(_, index)| index.is_some()));
     }
 
+    /// Two hundred exact MATCHes into one 300-row key column: the column is indexed once and
+    /// each MATCH finds its key there, as a scan would.
+    #[test]
+    fn exact_lookups_share_one_index_of_a_key_column() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 300u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::text(format!("Key {}", r % 150))));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 2))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let text = format!("=MATCH(\"KEY {}\",A1:A{rows},0)", i % 160);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            let want = if i % 160 < 150 { Value::Number((i % 160 + 1) as f64) } else { Value::Error(gridcraft_core::CellError::NA) };
+            assert_eq!(host.results.get(k), Some(&want), "C{}", i + 1);
+        }
+        assert_eq!(host.lookup_indexes.len(), 1);
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

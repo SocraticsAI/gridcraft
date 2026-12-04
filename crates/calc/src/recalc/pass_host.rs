@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria blocks (`Host::criteria_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria and lookup blocks (`Host::criteria_index`, `Host::lookup_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
@@ -25,6 +25,9 @@ const SHARED_READ_CELLS: u64 = 64;
 /// Cells in a block from which criteria functions reading it get an index of it
 /// (`Host::criteria_index`); a smaller block is quicker to scan.
 const INDEXED_CELLS: u64 = 1024;
+
+/// An index kept for a pass, with the array it was built from (`None`: the array can't be indexed).
+type HeldIndex<I> = (std::sync::Arc<Array>, Option<std::sync::Arc<I>>);
 
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
@@ -112,10 +115,15 @@ pub(super) struct PassHost<'a> {
     /// Indexes of criteria blocks (`Host::criteria_index`) by array address, each with the array
     /// it was built from: held here, that array keeps its address for the rest of the pass, so an
     /// address found here is that array (`Arc::ptr_eq` checks). `None`: the block can't be indexed.
-    pub(super) criteria_indexes: HashMap<usize, (std::sync::Arc<Array>, Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>>)>,
+    pub(super) criteria_indexes: HashMap<usize, HeldIndex<gridcraft_functions::CriteriaIndex>>,
     /// Times criteria functions asked for an index of an array not indexed yet, by address. An
     /// array is indexed at its second ask: one read by a single formula is cheaper to scan.
     criteria_asks: HashMap<usize, u32>,
+    /// Indexes of lookup vectors (`Host::lookup_index`) by array address and axis, each with the
+    /// array it was built from, as `criteria_indexes` keeps them.
+    pub(super) lookup_indexes: HashMap<(usize, gridcraft_functions::LookupAxis), HeldIndex<gridcraft_functions::LookupIndex>>,
+    /// Times exact lookups asked for an index not built yet, by address and axis.
+    lookup_asks: HashMap<(usize, gridcraft_functions::LookupAxis), u32>,
     /// The block each array in `shared_reads` was read from, by address: only those arrays, which
     /// many formulas get, are indexed.
     shared_addresses: HashMap<usize, (usize, RangeRef)>,
@@ -167,6 +175,8 @@ impl<'a> PassHost<'a> {
             criteria_indexes: HashMap::default(),
             criteria_asks: HashMap::default(),
             shared_addresses: HashMap::default(),
+            lookup_indexes: HashMap::default(),
+            lookup_asks: HashMap::default(),
             #[cfg(test)]
             shared_hits: 0,
         }
@@ -273,6 +283,14 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    /// Whether `values` is the array `shared_reads` holds for its block, which every formula
+    /// reading the block gets.
+    fn is_shared(&self, values: &std::sync::Arc<Array>) -> bool {
+        let address = std::sync::Arc::as_ptr(values) as usize;
+        let shared = self.shared_addresses.get(&address).and_then(|key| self.shared_reads.get(key));
+        shared.is_some_and(|(_, a)| std::sync::Arc::ptr_eq(a, values))
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -790,8 +808,7 @@ impl Host for PassHost<'_> {
             return index.clone();
         }
         // Only a shared block's array, which every formula reading the block gets.
-        let shared = self.shared_addresses.get(&address).and_then(|key| self.shared_reads.get(key));
-        if !shared.is_some_and(|(_, a)| std::sync::Arc::ptr_eq(a, values)) {
+        if !self.is_shared(values) {
             return None;
         }
         let asks = self.criteria_asks.entry(address).or_insert(0);
@@ -801,6 +818,37 @@ impl Host for PassHost<'_> {
         }
         let index = gridcraft_functions::CriteriaIndex::build(values).map(std::sync::Arc::new);
         self.criteria_indexes.insert(address, (values.clone(), index.clone()));
+        index
+    }
+    fn lookup_index(
+        &mut self,
+        values: &std::sync::Arc<Array>,
+        axis: gridcraft_functions::LookupAxis,
+    ) -> Option<std::sync::Arc<gridcraft_functions::LookupIndex>> {
+        let len = match axis {
+            gridcraft_functions::LookupAxis::FirstColumn => values.rows,
+            gridcraft_functions::LookupAxis::FirstRow => values.cols,
+        };
+        // As `criteria_index`: not while iterating, nor for a short vector.
+        if self.iterate || (len as u64) < SHARED_READ_CELLS {
+            return None;
+        }
+        let key = (std::sync::Arc::as_ptr(values) as usize, axis);
+        if let Some((held, index)) = self.lookup_indexes.get(&key)
+            && std::sync::Arc::ptr_eq(held, values)
+        {
+            return index.clone();
+        }
+        if !self.is_shared(values) {
+            return None;
+        }
+        let asks = self.lookup_asks.entry(key).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let index = gridcraft_functions::LookupIndex::build(values, axis).map(std::sync::Arc::new);
+        self.lookup_indexes.insert(key, (values.clone(), index.clone()));
         index
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {

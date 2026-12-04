@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: `Ctx::criteria_index`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: `Ctx::criteria_index` and `Ctx::lookup_index`. See MODIFICATIONS.md.
 //! GridCraft worksheet function library.
 //!
 //! Every function is described by a [`FnSpec`] (name, arity, category, which parameters take
@@ -81,6 +81,7 @@ pub(crate) mod util;
 
 pub use criteria::CriteriaIndex;
 pub use ets::Timeline;
+pub use lookup::{LookupAxis, LookupIndex};
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// An evaluated argument. Ranges arrive as `Value::Array` (blank cells = `Value::Empty`) with
@@ -136,6 +137,11 @@ pub trait Ctx {
     /// a criteria block's cells, when the host keeps one for that array (many formulas read it);
     /// `None`: each cell is tested.
     fn criteria_index(&mut self, _values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<CriteriaIndex>> {
+        None
+    }
+    /// For the exact lookups (MATCH, VLOOKUP, HLOOKUP, XMATCH, XLOOKUP): an index of an array's
+    /// first column or row, when the host keeps one for that array; `None`: each entry is compared.
+    fn lookup_index(&mut self, _values: &std::sync::Arc<Array>, _axis: LookupAxis) -> Option<std::sync::Arc<LookupIndex>> {
         None
     }
 }
