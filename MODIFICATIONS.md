@@ -160,17 +160,13 @@ carries a notice on its first line.
     request. The databook's full recalculation went from 0.23 s to 0.12 s. Files: `crates/functions` (`src/lib.rs`,
     `src/lookup.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
 
-11. **A block read that meets a long chain is retried once** (2026). A formula needed more than `MAX_NESTED` levels
-    deep suspends the evaluations in progress, which restart after it is calculated from the top. When a criteria
-    function read a column of running balances (18,177 rows, each reading the one before), every restart read the
-    whole column again and went `MAX_NESTED` levels further down the chain: 135 reads of each of its three columns,
-    the two read while unwinding thrown away. `PassHost::range_array` now reads nothing while unwinding (the value
-    is thrown away), and when a read itself suspends, it queues the block's other formulas still to calculate with
-    the cells read at the limit (`also`), so they are calculated from the top before the read is retried. Also,
-    criteria keep their index key once worked out, and whole numbers under 10^15 are keyed without the text round
-    trip. The 177,449-formula model's full recalculation went from 1.3 s to 1.0 s. Files: `crates/calc`
+11. **No block is read while a suspension unwinds** (2026). A formula needed more than `MAX_NESTED` levels deep
+    suspends the evaluations in progress, and what they evaluate while unwinding is thrown away. A criteria
+    function reading a column of running balances (18,177 rows, each reading the one before) suspended at every
+    `MAX_NESTED` levels of the chain, and while unwinding still read its other criteria columns, 18,177 cells each,
+    for nothing. `PassHost::range_array` now reads nothing while unwinding. Also, criteria keep their index key
+    once worked out, and whole numbers under 10^15 are keyed without the text round trip. Files: `crates/calc`
     (`src/recalc/pass_host.rs`), `crates/functions` (`src/criteria.rs`). Meant for upstream.
-
 12. **One lookup for an `*IFS` function whose criteria are all `=`** (2026). With an index per criteria block (change
     7), each SUMIFS still tested the cells one criterion picked out against its other criteria, and parsed its
     criteria texts again on every call (reading text as a number or date first). `MultiCriteriaIndex` files the
