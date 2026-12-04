@@ -171,6 +171,25 @@ carries a notice on its first line.
     trip. The 177,449-formula model's full recalculation went from 1.3 s to 1.0 s. Files: `crates/calc`
     (`src/recalc/pass_host.rs`), `crates/functions` (`src/criteria.rs`). Meant for upstream.
 
+12. **One lookup for an `*IFS` function whose criteria are all `=`** (2026). With an index per criteria block (change
+    7), each SUMIFS still tested the cells one criterion picked out against its other criteria, and parsed its
+    criteria texts again on every call (reading text as a number or date first). `MultiCriteriaIndex` files the
+    positions of up to four blocks of one shape by the keys of their cells together (each distinct key numbered
+    once, each distinct text keyed once), so the positions where every criterion holds are one lookup;
+    `Ctx::multi_criteria_index` offers it, and `PassHost` builds one for blocks it shares, at the second request.
+    A text criterion of up to 255 bytes is parsed once per thread (`Criterion::parse_arg_shared`), and text with
+    no ASCII digit is not tried as a number (no number, date or time reads without one). The 177,449-formula
+    model's full recalculation went from 1.0 s to 0.4 s. Files: `crates/functions` (`src/lib.rs`,
+    `src/criteria.rs`, `src/math/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
+    `src/recalc/pass_host.rs`). Meant for upstream.
+13. **A one-cell reference read directly; a formula parsed once as a file is read** (2026). Evaluating `=J7` or an
+    operand like `G15` built a list of areas (two allocations) before reading the cell; `Evaluator::value` now
+    reads a one-cell reference on the formula's sheet or a named one directly, after the same stack, work and
+    depth checks `eval` makes. The `.xlsx` reader parsed and printed every formula's text, then parsed and printed
+    it again to build the cell's formula (and parsed a shared formula's master a third time); it now keeps the
+    first tree (`fmla::from_file_parsed`). Opening the 177,449-formula model takes about 8% less time. Files:
+    `crates/calc` (`src/eval.rs`), `crates/xlsx` (`src/fmla.rs`, `src/sheet_read.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as

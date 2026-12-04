@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying; `CriteriaIndex`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying; `CriteriaIndex`, `MultiCriteriaIndex`. See MODIFICATIONS.md.
 //! Excel criteria (COUNTIF, SUMIFS, DCOUNT…) and wildcard matching.
 
 use std::cmp::Ordering;
@@ -109,31 +109,191 @@ impl CriteriaIndex {
     /// Files every cell of `values`; `None` when it holds a NaN (see [`number_key`]) or more cells
     /// than a position holds.
     pub fn build(values: &Array) -> Option<CriteriaIndex> {
-        let mut buckets: HashMap<IndexKey, Vec<u32>> = HashMap::new();
+        // Keys are worked out once per distinct text, as `MultiCriteriaIndex::build` does.
+        let mut slots: HashMap<IndexKey, usize> = HashMap::new();
+        let mut positions: Vec<Vec<u32>> = Vec::new();
+        let mut texts: HashMap<&str, [Option<usize>; 2]> = HashMap::new();
+        let mut slot = |key: IndexKey, positions: &mut Vec<Vec<u32>>| {
+            *slots.entry(key).or_insert_with(|| {
+                positions.push(Vec::new());
+                positions.len() - 1
+            })
+        };
         for (i, v) in values.data.iter().enumerate() {
             let i = u32::try_from(i).ok()?;
-            // A cell holding an array is matched by its first element (`Criterion::matches`).
-            let v: &Value = match v {
-                Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
-                other => other,
+            let found = match v {
+                Value::Text(t) => texts.get(&**t).copied(),
+                _ => None,
             };
-            match v {
-                Value::Number(n) => buckets.entry(number_key(*n)?).or_default().push(i),
-                Value::Text(t) => {
-                    buckets.entry(IndexKey::Text(t.chars().map(lower_char).collect())).or_default().push(i);
-                    if let Some(n) = parse_number_text(t) {
-                        buckets.entry(number_key(n)?).or_default().push(i);
+            let ids = match found {
+                Some(ids) => ids,
+                None => {
+                    let [a, b] = cell_keys(v)?;
+                    let ids = [a.map(|k| slot(k, &mut positions)), b.map(|k| slot(k, &mut positions))];
+                    if let Value::Text(t) = v {
+                        texts.insert(t, ids);
                     }
+                    ids
                 }
-                _ => {}
+            };
+            for id in ids.into_iter().flatten() {
+                if let Some(list) = positions.get_mut(id) {
+                    list.push(i);
+                }
             }
         }
+        let buckets = slots.into_iter().filter_map(|(k, id)| Some((k, std::mem::take(positions.get_mut(id)?)))).collect();
         Some(CriteriaIndex { buckets })
     }
 
     /// The positions `c` accepts, ascending; `None` when `c` isn't an equality the index answers.
     pub(crate) fn positions(&self, c: &Criterion) -> Option<&[u32]> {
         Some(self.buckets.get(c.key()?).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+/// The keys an index files a cell under (see [`CriteriaIndex`]): a number's, a text's and, when
+/// the text reads as a number, that number's. `None` when the cell is NaN, which every number
+/// criterion would accept.
+fn cell_keys(v: &Value) -> Option<[Option<IndexKey>; 2]> {
+    // A cell holding an array is matched by its first element (`Criterion::matches`).
+    let v: &Value = match v {
+        Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+        other => other,
+    };
+    Some(match v {
+        Value::Number(n) => [Some(number_key(*n)?), None],
+        Value::Text(t) => {
+            // Text reads as a number (or date or time) only with an ASCII digit in it: skip
+            // trying the rest, as most criteria columns hold names and codes.
+            let number = match t.bytes().any(|b| b.is_ascii_digit()).then(|| parse_number_text(t)).flatten() {
+                Some(n) => Some(number_key(n)?),
+                None => None,
+            };
+            [Some(IndexKey::Text(t.chars().map(lower_char).collect())), number]
+        }
+        _ => [None, None],
+    })
+}
+
+/// The cells of several blocks of one shape (row-major positions, ascending) filed by the keys of
+/// their cells at each position together ([`cell_keys`]): the positions where every block's cell
+/// equals its own criterion, found with one lookup. SUMIFS and the other `*IFS` functions whose
+/// criteria are all `=` with a number or plain text use it when the host keeps one for their
+/// criteria blocks ([`crate::Ctx::multi_criteria_index`]), instead of testing the cells one index
+/// gives against the other criteria.
+#[derive(Debug, Default)]
+pub struct MultiCriteriaIndex {
+    /// Each key met, numbered.
+    ids: HashMap<IndexKey, u32>,
+    /// Positions by the numbers of their cells' keys, one per block ([`MULTI_BLOCKS`] at most,
+    /// the rest [`NO_KEY`]).
+    buckets: HashMap<[u32; MULTI_BLOCKS], Vec<u32>>,
+}
+
+/// Blocks a [`MultiCriteriaIndex`] files together; `*IFS` functions with more criteria pairs use
+/// the index of each block instead.
+const MULTI_BLOCKS: usize = 4;
+
+/// The number of a block a [`MultiCriteriaIndex`] doesn't have.
+const NO_KEY: u32 = u32::MAX;
+
+impl MultiCriteriaIndex {
+    /// Files every position of `blocks`; `None` when there are more than [`MULTI_BLOCKS`], they
+    /// differ in size, hold a NaN, or have more cells than a position holds.
+    pub fn build(blocks: &[&Array]) -> Option<MultiCriteriaIndex> {
+        if blocks.len() > MULTI_BLOCKS {
+            return None;
+        }
+        let len = blocks.first()?.data.len();
+        if blocks.iter().any(|b| b.data.len() != len) {
+            return None;
+        }
+        let mut index = MultiCriteriaIndex::default();
+        let mut keys: Vec<[u32; 2]> = Vec::with_capacity(blocks.len());
+        // The numbers of each text met: criteria columns repeat a few names and codes many times.
+        let mut texts: HashMap<&str, Option<[u32; 2]>> = HashMap::new();
+        'cells: for i in 0..len {
+            keys.clear();
+            for b in blocks {
+                let v = b.data.get(i)?;
+                let text = match v {
+                    Value::Text(t) => Some(&**t),
+                    _ => None,
+                };
+                let ids = match text.and_then(|t| texts.get(t)) {
+                    Some(ids) => *ids,
+                    None => {
+                        let [first, second] = cell_keys(v)?;
+                        let ids = match first {
+                            Some(first) => Some([index.id(first)?, second.map_or(Some(NO_KEY), |k| index.id(k))?]),
+                            None => None,
+                        };
+                        if let Some(t) = text {
+                            texts.insert(t, ids);
+                        }
+                        ids
+                    }
+                };
+                // A cell no `=` with a number or text accepts.
+                let Some(ids) = ids else { continue 'cells };
+                keys.push(ids);
+            }
+            let i = u32::try_from(i).ok()?;
+            // Every combination of each cell's keys (a numeric text has two).
+            let mut combos: Vec<[u32; MULTI_BLOCKS]> = vec![[NO_KEY; MULTI_BLOCKS]];
+            for (j, k) in keys.iter().enumerate() {
+                if k[1] != NO_KEY {
+                    let doubled: Vec<[u32; MULTI_BLOCKS]> = combos
+                        .iter()
+                        .map(|c| {
+                            let mut c = *c;
+                            c[j] = k[1];
+                            c
+                        })
+                        .collect();
+                    for c in &mut combos {
+                        c[j] = k[0];
+                    }
+                    combos.extend(doubled);
+                } else {
+                    for c in &mut combos {
+                        c[j] = k[0];
+                    }
+                }
+            }
+            for c in combos {
+                index.buckets.entry(c).or_default().push(i);
+            }
+        }
+        Some(index)
+    }
+
+    /// The number of `key`, numbering it if it is new; `None` past `u32` numbers.
+    fn id(&mut self, key: IndexKey) -> Option<u32> {
+        let next = u32::try_from(self.ids.len()).ok().filter(|n| *n != NO_KEY)?;
+        Some(*self.ids.entry(key).or_insert(next))
+    }
+
+    /// The positions where each block's cell meets its criterion of `criteria` (one per block, in
+    /// order), ascending; `None` when one isn't an equality the index answers.
+    pub(crate) fn positions<'c>(&self, criteria: impl Iterator<Item = &'c Criterion>) -> Option<&[u32]> {
+        let mut key = [NO_KEY; MULTI_BLOCKS];
+        // Every criterion must be one the index answers before any key is looked up.
+        let mut missing = false;
+        for (j, c) in criteria.enumerate() {
+            let k = c.key()?;
+            let slot = key.get_mut(j)?;
+            match self.ids.get(k) {
+                Some(id) => *slot = *id,
+                // No cell holds it.
+                None => missing = true,
+            }
+        }
+        if missing {
+            return Some(&[]);
+        }
+        Some(self.buckets.get(&key).map_or(&[][..], Vec::as_slice))
     }
 }
 
@@ -174,6 +334,39 @@ impl Criterion {
             }
             other => Ok(Criterion::parse(other)),
         }
+    }
+
+    /// [`Criterion::parse_arg`] (or with `truncated`, [`Criterion::parse_arg_truncated`]) shared:
+    /// a text criterion of up to 255 bytes, which both parse alike, is parsed once per thread and
+    /// handed out again, as the same SUMIFS criteria are given to thousands of cells (reading text
+    /// as a number or date and tokenizing its pattern cost more than the lookup that follows).
+    pub(crate) fn parse_arg_shared(v: &Value, truncated: bool) -> Result<std::rc::Rc<Criterion>, CellError> {
+        /// Criteria kept per thread before the store starts over.
+        const KEPT: usize = 4096;
+        thread_local! {
+            static PARSED: std::cell::RefCell<HashMap<Box<str>, std::rc::Rc<Criterion>>> = std::cell::RefCell::new(HashMap::new());
+        }
+        let v = match v {
+            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+            other => other,
+        };
+        if let Value::Text(t) = v
+            && t.len() <= MAX_CRITERION_UTF16_UNITS
+        {
+            return Ok(PARSED.with(|cell| {
+                let mut parsed = cell.borrow_mut();
+                if let Some(c) = parsed.get(&**t) {
+                    return c.clone();
+                }
+                if parsed.len() >= KEPT {
+                    parsed.clear();
+                }
+                let c = std::rc::Rc::new(Criterion::parse_text(t));
+                parsed.insert(Box::from(&**t), c.clone());
+                c
+            }));
+        }
+        Ok(std::rc::Rc::new(if truncated { Criterion::parse_arg_truncated(v) } else { Criterion::parse_arg(v)? }))
     }
 
     /// Parses a criteria argument of an *IFS function with two or more criteria pairs. Excel
@@ -507,6 +700,75 @@ mod tests {
 
     fn m(c: &str, v: Value) -> bool {
         Criterion::parse(&Value::from(c)).matches(&v)
+    }
+
+    /// No text without an ASCII digit reads as a number, which `cell_keys` relies on to skip it.
+    #[test]
+    fn text_without_a_digit_never_reads_as_a_number() {
+        let words = [
+            "",
+            " ",
+            "inf",
+            "-inf",
+            "+Infinity",
+            "NaN",
+            "nan",
+            "e",
+            "E",
+            ".",
+            "-.",
+            "$",
+            "%",
+            "$%",
+            "()",
+            "(.)",
+            "Jan",
+            "January",
+            "March",
+            "Mar-",
+            "Sept",
+            "Dec,",
+            "am",
+            "pm",
+            "a",
+            "p",
+            "noon",
+            "TRUE",
+            "FALSE",
+            "Revenue",
+            "ordinary_wages",
+            "Cash & equivalents",
+            "--",
+            "\u{661}\u{662}",
+            "\u{6f1}\u{6f2}",
+            "\u{ff11}",
+            "\u{2160}",
+            "\u{bd}",
+            "\u{b2}",
+            "e+e",
+            "/",
+            "//",
+            "-/-",
+            ":",
+            "::",
+            "a:b",
+            "x/y",
+            "Mar/Apr",
+        ];
+        for w in words {
+            assert_eq!(parse_number_text(w), None, "{w:?}");
+        }
+        // Random strings over every non-digit character the parsers look at.
+        let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyzJFMASOND .,:/-+$%()eE'\u{661}\u{ff11}".chars().collect();
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..20_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let len = (s % 9) as usize;
+            let w: String = (0..len).map(|i| alphabet[((s >> (i * 6)) % alphabet.len() as u64) as usize]).collect();
+            assert_eq!(parse_number_text(&w), None, "{w:?}");
+        }
     }
 
     /// Two numbers share a `number_key` exactly when `compare_numbers` finds them equal.

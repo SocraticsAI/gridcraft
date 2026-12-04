@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
-use gridcraft_formula::{BinOp, Expr, Reference, SheetSel, StructItem, StructRef, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
 use gridcraft_functions::{Arg, Ctx};
 use gridcraft_model::Workbook;
 
@@ -157,6 +157,11 @@ pub trait Host {
     fn criteria_index(&mut self, _values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
         None
     }
+    /// An index of several criteria blocks together (see [`Ctx::multi_criteria_index`]), when the
+    /// host keeps one for those arrays.
+    fn multi_criteria_index(&mut self, _blocks: &[Arc<Array>]) -> Option<Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        None
+    }
     /// An index of an array's first column or row for the exact lookups (see
     /// [`Ctx::lookup_index`]), when the host keeps one for `values`.
     fn lookup_index(&mut self, _values: &Arc<Array>, _axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
@@ -237,6 +242,9 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn lookup_index(&mut self, values: &Arc<Array>, axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
         self.ev.host.lookup_index(values, axis)
+    }
+    fn multi_criteria_index(&mut self, blocks: &[Arc<Array>]) -> Option<Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        self.ev.host.multi_criteria_index(blocks)
     }
     /// Excel's "formula as criteria": the formula is written for the first record, so its relative
     /// references move down to `record`'s row, and the database's labels name its fields.
@@ -344,6 +352,34 @@ impl<'h> Evaluator<'h> {
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
     pub fn value(&mut self, e: &Expr) -> Value {
+        // A reference to one cell, the commonest operand, is read without building its list of
+        // areas: the same checks `eval` makes for the node, then the cell as `deref` reads it.
+        if let Expr::Ref(Reference { sheet, kind: RefKind::Cell(a) }) = e
+            && !matches!(sheet, SheetSel::Span(..))
+        {
+            let here = stack_position();
+            if self.depth == 0 {
+                self.stack_top = self.host.stack_top().unwrap_or(here);
+            }
+            if self.stack_top.abs_diff(here) > STACK_BUDGET {
+                self.host.stack_exhausted();
+                return Value::Error(CellError::Num);
+            }
+            if !self.spend(1) {
+                return Value::Error(CellError::Calc);
+            }
+            if self.depth + 1 > MAX_DEPTH {
+                return Value::Error(CellError::Num);
+            }
+            let sheet = match sheet {
+                SheetSel::Named(n) => match self.host.workbook().sheet_index(n) {
+                    Some(i) => i,
+                    None => return Value::Error(CellError::Ref),
+                },
+                _ => self.sheet,
+            };
+            return self.host.cell_value(sheet, a.cell());
+        }
         let ev = self.eval(e);
         self.deref(ev)
     }
