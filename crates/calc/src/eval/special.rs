@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
 use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value, Workbook};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
@@ -31,16 +32,59 @@ pub fn resized_sum_range(sum: RangeRef, height: u32, width: u32) -> RangeRef {
 const MAX_PRECEDENT_NODES: usize = 1_000_000;
 
 /// Collects the static references of an expression with their sheets resolved; `dynamic` is
-/// set when the formula uses INDIRECT/OFFSET/names/tables whose targets can change.
+/// set when the formula uses INDIRECT/OFFSET/tables, or names whose targets can change (see
+/// [`name_areas`]).
 ///
 /// Every node is visited once (#2183: range-operator chains used to re-walk shared operands,
 /// costing 2^k for k operands), with an explicit stack, so a flat chain as long as Excel allows
 /// (`1+1+…`, about 4,000 levels deep) never recurses. Past [`MAX_PRECEDENT_NODES`] the result
 /// is conservative: `dynamic` is set so the formula recalculates every time.
 pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
-    let mut c = Precedents { wb, sheet, out: Vec::new(), dynamic: false, boxes: Vec::new() };
+    precedents_at(wb, sheet, e, 0)
+}
+
+fn precedents_at(wb: &Workbook, sheet: usize, e: &Expr, depth: usize) -> (Vec<Area>, bool) {
+    let mut c = Precedents { wb, sheet, depth, out: Vec::new(), dynamic: false, boxes: Vec::new() };
     c.collect(e);
     (c.out, c.dynamic)
+}
+
+/// Names a definition may go through to other names before a formula reading it is taken as
+/// dynamic (a name defined through itself never ends).
+const MAX_NAME_DEPTH: usize = 8;
+
+/// The cells a defined name reads, used from `sheet`: those of its definition when the definition
+/// holds only fixed references (`'00_Setup'!$C$5`, `Data!$A$2:$A$900`, a constant, other such
+/// names). `None` makes the formula dynamic, recalculated after every edit: a name not defined (a
+/// LET or LAMBDA parameter, a table), a definition with relative references (they move with the
+/// cell using it), one that is itself dynamic, and a hidden name (the workbook's own data, which
+/// commands rewrite without rebuilding the graph).
+///
+/// A formula reading a name it resolves is recalculated only when those cells change, as if it
+/// held the references itself. Defining, editing and deleting a name, and every edit that rewrites
+/// the references in names (inserting and deleting lines, a cut-move, renaming a sheet), are
+/// structural and rebuild the graph, as do undo and redo; a LET or LAMBDA parameter that shadows a
+/// defined name adds that name's cells, which only recalculates the formula more often.
+fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize) -> Option<Vec<Area>> {
+    if depth >= MAX_NAME_DEPTH {
+        return None;
+    }
+    // Sheet-qualified `Sheet1!Name`, split at the last `!` as the evaluator does.
+    let (scope_sheet, bare) = match n.rsplit_once('!') {
+        Some((s, b)) => (wb.sheet_index(s)?, b),
+        None => (sheet, n),
+    };
+    let def = wb.name(bare, scope_sheet)?;
+    if def.hidden {
+        return None;
+    }
+    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+    if gridcraft_formula::adjust::has_relative_refs(&expr) {
+        return None;
+    }
+    // Unqualified references in a definition are on its scope sheet, else on the using sheet.
+    let (areas, dynamic) = precedents_at(wb, def.scope.unwrap_or(sheet), &expr, depth + 1);
+    (!dynamic).then_some(areas)
 }
 
 /// Grows the per-sheet bounding box in `boxes` to cover `area`.
@@ -64,6 +108,8 @@ enum PrecedentStep<'e> {
 struct Precedents<'w> {
     wb: &'w Workbook,
     sheet: usize,
+    /// How many names deep this collection is (a name's definition is collected as `depth + 1`).
+    depth: usize,
     out: Vec<Area>,
     dynamic: bool,
     /// Per-sheet bounding boxes, one list per range operator (`A1:INDEX(…)`) met so far.
@@ -160,7 +206,15 @@ impl Precedents<'_> {
             {
                 self.dynamic = true
             }
-            Expr::Name(_) | Expr::Struct(_) => self.dynamic = true,
+            Expr::Name(n) => match name_areas(self.wb, self.sheet, n, self.depth) {
+                Some(areas) => {
+                    for area in areas {
+                        self.add(area, boxes);
+                    }
+                }
+                None => self.dynamic = true,
+            },
+            Expr::Struct(_) => self.dynamic = true,
             Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => self.dynamic = true,
             // A range ending in a function's result (`A1:INDEX(B1:B9,n)`), or a chain of plain
             // references the parser can't fold into one (`A1:B2:C3`), covers the cells between the
