@@ -150,6 +150,16 @@ carries a notice on its first line.
    0.31 s. Files: `crates/calc` (`src/eval.rs`, `src/eval/special.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`,
    `src/tests.rs`). Meant for upstream.
 
+10. **An index for exact lookups over shared blocks** (2026). On the databook, 35,000 `MATCH($A2,Map_Key,0)` copied
+    their 229 keys and compared text with each in turn. `LookupIndex` files an array's first column or row by what
+    an exact lookup compares (a number exactly, text by its lower-cased characters, booleans, errors, blanks), with
+    each key's first and last position. MATCH with type 0, VLOOKUP and HLOOKUP with FALSE, and XMATCH and XLOOKUP
+    with match mode 0 (or 2 without wildcards) searching from either end find their needle there when the host
+    offers an index (`Ctx::lookup_index`); wildcard patterns, approximate and binary searches compare entry by
+    entry as before. `PassHost` indexes a vector of 64 or more entries of a block array it shares, at the second
+    request. The databook's full recalculation went from 0.23 s to 0.12 s. Files: `crates/functions` (`src/lib.rs`,
+    `src/lookup.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as
