@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: `Ctx::criteria_index`. See MODIFICATIONS.md.
 //! GridCraft worksheet function library.
 //!
 //! Every function is described by a [`FnSpec`] (name, arity, category, which parameters take
@@ -78,6 +79,7 @@ pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
 
+pub use criteria::CriteriaIndex;
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
 
@@ -128,6 +130,12 @@ pub trait Ctx {
     /// Calls that LAMBDA with `arg` (one group's values) and returns its single result; `None` when
     /// there is no lambda.
     fn call_lambda(&mut self, _arg: Value) -> Option<Value> {
+        None
+    }
+    /// For the criteria functions (COUNTIF(S), SUMIF(S), AVERAGEIF(S), MAXIFS, MINIFS): an index of
+    /// a criteria block's cells, when the host keeps one for that array (many formulas read it);
+    /// `None`: each cell is tested.
+    fn criteria_index(&mut self, _values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<CriteriaIndex>> {
         None
     }
 }
