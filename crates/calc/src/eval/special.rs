@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: defined names with fixed references are static precedents (`NameAreas`). See MODIFICATIONS.md.
 use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value, Workbook};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
@@ -40,11 +40,22 @@ const MAX_PRECEDENT_NODES: usize = 1_000_000;
 /// (`1+1+…`, about 4,000 levels deep) never recurses. Past [`MAX_PRECEDENT_NODES`] the result
 /// is conservative: `dynamic` is set so the formula recalculates every time.
 pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
-    precedents_at(wb, sheet, e, 0)
+    precedents_with(wb, sheet, e, &mut NameAreas::default())
 }
 
-fn precedents_at(wb: &Workbook, sheet: usize, e: &Expr, depth: usize) -> (Vec<Area>, bool) {
-    let mut c = Precedents { wb, sheet, depth, out: Vec::new(), dynamic: false, boxes: Vec::new() };
+/// [`precedents`], resolving each name through `names`: one `NameAreas` for every formula of a
+/// workbook that doesn't change meanwhile (rebuilding the graph) finds and parses each name once.
+pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameAreas) -> (Vec<Area>, bool) {
+    precedents_at(wb, sheet, e, 0, names)
+}
+
+/// The cells defined names read ([`name_areas`]), by the sheet using the name and the name as
+/// written, for formulas of one unchanged workbook.
+#[derive(Default)]
+pub struct NameAreas(std::collections::HashMap<usize, std::collections::HashMap<String, Option<Vec<Area>>>>);
+
+fn precedents_at(wb: &Workbook, sheet: usize, e: &Expr, depth: usize, names: &mut NameAreas) -> (Vec<Area>, bool) {
+    let mut c = Precedents { wb, sheet, depth, names, out: Vec::new(), dynamic: false, boxes: Vec::new() };
     c.collect(e);
     (c.out, c.dynamic)
 }
@@ -65,7 +76,21 @@ const MAX_NAME_DEPTH: usize = 8;
 /// the references in names (inserting and deleting lines, a cut-move, renaming a sheet), are
 /// structural and rebuild the graph, as do undo and redo; a LET or LAMBDA parameter that shadows a
 /// defined name adds that name's cells, which only recalculates the formula more often.
-fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize) -> Option<Vec<Area>> {
+fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize, names: &mut NameAreas) -> Option<Vec<Area>> {
+    // Only a formula's own names are kept: one reached through other names may be cut off by
+    // the depth limit, where used directly it isn't.
+    if depth == 0 {
+        if let Some(found) = names.0.get(&sheet).and_then(|m| m.get(n)) {
+            return found.clone();
+        }
+        let found = resolve_name(wb, sheet, n, depth, names);
+        names.0.entry(sheet).or_default().insert(n.to_string(), found.clone());
+        return found;
+    }
+    resolve_name(wb, sheet, n, depth, names)
+}
+
+fn resolve_name(wb: &Workbook, sheet: usize, n: &str, depth: usize, names: &mut NameAreas) -> Option<Vec<Area>> {
     if depth >= MAX_NAME_DEPTH {
         return None;
     }
@@ -83,7 +108,7 @@ fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize) -> Option<Vec<
         return None;
     }
     // Unqualified references in a definition are on its scope sheet, else on the using sheet.
-    let (areas, dynamic) = precedents_at(wb, def.scope.unwrap_or(sheet), &expr, depth + 1);
+    let (areas, dynamic) = precedents_at(wb, def.scope.unwrap_or(sheet), &expr, depth + 1, names);
     (!dynamic).then_some(areas)
 }
 
@@ -107,6 +132,7 @@ enum PrecedentStep<'e> {
 
 struct Precedents<'w> {
     wb: &'w Workbook,
+    names: &'w mut NameAreas,
     sheet: usize,
     /// How many names deep this collection is (a name's definition is collected as `depth + 1`).
     depth: usize,
@@ -206,7 +232,7 @@ impl Precedents<'_> {
             {
                 self.dynamic = true
             }
-            Expr::Name(n) => match name_areas(self.wb, self.sheet, n, self.depth) {
+            Expr::Name(n) => match name_areas(self.wb, self.sheet, n, self.depth, self.names) {
                 Some(areas) => {
                     for area in areas {
                         self.add(area, boxes);
