@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: defined names with fixed references are static precedents, and a recalculation reads each large block once. See MODIFICATIONS.md.
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
@@ -2991,4 +2991,36 @@ fn a_redefined_name_is_followed_after_a_rebuild() {
     assert_eq!((t.num("D1"), t.calc.last_recalc_cells), (50.0, 0));
     t.set("A2", "6");
     assert_eq!(t.num("D1"), 60.0);
+}
+
+// A recalculation reads each large block once (Socratics, see MODIFICATIONS.md).
+
+#[test]
+fn shared_block_reads_see_spills_and_circular_references_as_before() {
+    let mut t = T::new();
+    let rows = 2_000;
+    // D1 reads E's block before E1 (later in row-major order) spills into it; G1 reads it after.
+    t.set("D1", &format!("=SUMIFS(E1:E{rows},E1:E{rows},\">0\")"));
+    t.set("G1", &format!("=SUMIFS(E1:E{rows},E1:E{rows},\">0\")"));
+    t.set("E1", &format!("=SEQUENCE({rows})"));
+    t.calc.recalc_all(&mut t.wb);
+    let total = f64::from(rows * (rows + 1) / 2);
+    assert_eq!((t.num("D1"), t.num("G1")), (total, total));
+    // I5 reads the block it is in, which holds I6, which reads I5: a circular reference met
+    // inside the block. J1, calculated first, reads the same block, and K1 after it.
+    for r in 1..=rows {
+        t.set(&format!("I{r}"), "1");
+    }
+    t.set("I5", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.set("I6", "=I5");
+    t.set("J1", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.set("K1", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.calc.recalc_all(&mut t.wb);
+    // The values the engine gave before blocks were shared.
+    let counts = |t: &T| (t.get("I5"), t.get("I6"), t.num("J1"), t.num("K1"));
+    let circ = Value::Error(CellError::Circ);
+    assert_eq!(counts(&t), (Value::Number(1998.0), circ.clone(), 1999.0, 1999.0));
+    // An edit recalculates the readers with the new value.
+    t.set("I7", "0");
+    assert_eq!(counts(&t), (Value::Number(1997.0), circ, 1998.0, 1998.0));
 }

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
 //! Dependency graph and recalculation.
 //!
 //! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
@@ -1138,6 +1139,39 @@ pub(crate) mod tests {
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
         assert!(host.cycles.is_empty());
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
+    }
+
+    /// Two hundred SUMIFS over the same 2,000-row columns, the criteria column formulas still to
+    /// be calculated: the columns are read once, the other reads share the arrays, and every
+    /// formula gets the right sum.
+    #[test]
+    fn formulas_reading_one_large_block_share_one_read() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 2_000u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r % 10))));
+            let text = format!("=A{}*2", r + 1);
+            sh.cells.set(CellRef::new(r, 1), Cell::formula(Formula::new(&text)));
+            exprs.insert((0, CellRef::new(r, 1)), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 3))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let text = format!("=SUMIFS(B1:B{rows},A1:A{rows},{})", i % 10);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            // Each digit 0-9 is in A 200 times; B is twice A.
+            assert_eq!(host.results.get(k), Some(&Value::Number((i % 10) as f64 * 2.0 * 200.0)), "D{}", i + 1);
+        }
+        assert_eq!(host.shared_hits, 2 * 199, "two columns, read once each");
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the

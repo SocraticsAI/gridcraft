@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
@@ -13,6 +14,12 @@ const MAX_NESTED: usize = 64;
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
+
+/// Cells in a block from which the formulas of a pass reading it share one array of its values
+/// (`Host::range_array`): `SUMIFS(TB_Val,TB_Key,…)` in two thousand cells reads each column once.
+/// Smaller blocks, read by one formula or a few (`SUM(E5:J5)` down a column), are cheaper to read
+/// again than to keep.
+const SHARED_READ_CELLS: u64 = 1024;
 
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
@@ -85,6 +92,16 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
+    /// Arrays of large blocks read in this pass (`Host::range_array`), each with the value of
+    /// `spill_writes` when it was read. Formulas' results don't change during a pass (iterative
+    /// calculation, where they do, shares nothing), and constants never do; only a spill laid out
+    /// later in the pass changes what a block reads, so an array read before it is not used.
+    shared_reads: HashMap<(usize, RangeRef), (u64, std::sync::Arc<Array>)>,
+    /// Times `spills` changed in this pass.
+    spill_writes: u64,
+    /// Reads `shared_reads` answered (tests check that formulas reading one block share it).
+    #[cfg(test)]
+    pub(super) shared_hits: usize,
 }
 
 impl<'a> PassHost<'a> {
@@ -123,6 +140,10 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             sums: HashMap::default(),
             python: HashMap::default(),
+            shared_reads: HashMap::default(),
+            spill_writes: 0,
+            #[cfg(test)]
+            shared_hits: 0,
         }
     }
 
@@ -400,6 +421,7 @@ impl PassHost<'_> {
                 // returns a scalar never reaches this arm, so it does not become an anchor.
                 self.spill_index.insert(k, a.rows, a.cols);
                 self.spills.insert(k, a.clone());
+                self.spill_writes += 1;
                 a.data.first().cloned().unwrap_or_default()
             }
             Value::Empty => Value::Number(0.0),
@@ -413,6 +435,7 @@ impl PassHost<'_> {
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
+                self.spill_writes += 1;
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
@@ -435,6 +458,7 @@ impl PassHost<'_> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    self.spill_writes += 1;
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -445,6 +469,7 @@ impl PassHost<'_> {
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
+                self.spill_writes += 1;
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
@@ -496,6 +521,7 @@ impl PassHost<'_> {
             for a in gone {
                 self.spills.remove(&a);
                 self.spill_index.remove(a);
+                self.spill_writes += 1;
             }
             for k in &again {
                 self.calculate(*k);
@@ -673,6 +699,43 @@ impl Host for PassHost<'_> {
             }
         }
         out
+    }
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Value {
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let read = |host: &mut Self| {
+            let data = host.range_values(sheet, range);
+            Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        };
+        if self.iterate || u64::from(range.height()) * u64::from(range.width()) < SHARED_READ_CELLS {
+            return read(self);
+        }
+        if let Some((at, a)) = self.shared_reads.get(&(sheet, range))
+            && *at == self.spill_writes
+        {
+            #[cfg(test)]
+            {
+                self.shared_hits += 1;
+            }
+            return Value::Array(a.clone());
+        }
+        // Kept only when the read is the block's final values: no formula in it was abandoned
+        // for a deeper one, ran out of stack, or read a formula in progress (a circular
+        // reference), and no spill was laid out while it was read.
+        let (cycles, spill_writes) = (self.cycles.len(), self.spill_writes);
+        let earlier_cycle = std::mem::replace(&mut self.cycle, false);
+        let clean_before = self.suspend.is_none() && !self.out_of_stack;
+        let value = read(self);
+        let clean = clean_before
+            && self.suspend.is_none()
+            && !self.out_of_stack
+            && !self.cycle
+            && self.cycles.len() == cycles
+            && self.spill_writes == spill_writes;
+        self.cycle |= earlier_cycle;
+        if clean && let Value::Array(a) = &value {
+            self.shared_reads.insert((sheet, range), (spill_writes, a.clone()));
+        }
+        value
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         let wb = self.wb;

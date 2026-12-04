@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying. See MODIFICATIONS.md.
 //! Excel criteria (COUNTIF, SUMIFS, DCOUNT…) and wildcard matching.
 
 use std::cmp::Ordering;
@@ -24,8 +25,8 @@ enum Operand {
     Number(f64),
     Bool(bool),
     Error(CellError),
-    /// Text (lower-cased chars kept for wildcard matching).
-    Text(String),
+    /// Text, with its wildcard pattern read once (see [`TextPattern`]).
+    Text(TextPattern),
     /// A criterion cut to its first 255 UTF-16 units in the middle of a surrogate pair: the
     /// complete characters before the cut, followed (in Excel) by a lone high surrogate.
     ///
@@ -37,6 +38,38 @@ enum Operand {
     CutText(String),
     /// Nothing after the operator (`"="`, `"<>"`) or an empty criterion.
     Blank,
+}
+
+/// A text criterion's operand as typed, and its wildcard pattern tokenized and lower-cased once, so
+/// that matching a criteria range (SUMIFS over thousands of rows) doesn't read the pattern again
+/// for each cell.
+#[derive(Clone, Debug)]
+struct TextPattern {
+    /// The operand as typed, for the `<`, `<=`, `>` and `>=` comparisons.
+    text: String,
+    toks: Vec<Tok>,
+    /// The pattern has a `*` or `?` that isn't escaped.
+    wild: bool,
+}
+
+impl TextPattern {
+    fn new(text: &str) -> TextPattern {
+        let toks = tokenize(text);
+        let wild = toks.iter().any(|t| !matches!(t, Tok::Char(_)));
+        TextPattern { text: text.to_string(), toks, wild }
+    }
+
+    /// Whether `text` matches the whole pattern, case-insensitively: `wildcard_match(self.text,
+    /// text)`. Without a wildcard, the lower-cased text is compared with the pattern's chars one
+    /// by one, without copying it.
+    fn matches_whole(&self, text: &str) -> bool {
+        if self.wild {
+            let mut budget = MAX_STEPS;
+            return match_from(&self.toks, &lower_chars(text), true, &mut budget).is_some();
+        }
+        let mut toks = self.toks.iter();
+        text.chars().map(lower_char).all(|c| matches!(toks.next(), Some(Tok::Char(p)) if *p == c)) && toks.next().is_none()
+    }
 }
 
 /// A parsed criterion.
@@ -118,7 +151,7 @@ impl Criterion {
         } else if let Some(e) = CellError::parse(rest) {
             Operand::Error(e)
         } else {
-            Operand::Text(rest.to_string())
+            Operand::Text(TextPattern::new(rest))
         };
         Criterion { op, operand, bare_empty: false }
     }
@@ -150,19 +183,15 @@ impl Criterion {
         }
     }
 
-    fn matches_text(&self, v: &Value, pat: &str) -> bool {
+    fn matches_text(&self, v: &Value, pat: &TextPattern) -> bool {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let cell_text = match v {
-                    Value::Text(t) => Some(t.to_string()),
-                    _ => None,
-                };
-                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
+                let m = matches!(v, Value::Text(t) if pat.matches_whole(t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
-                Value::Text(t) => cmp_op(self.op, compare_text(t, pat)),
+                Value::Text(t) => cmp_op(self.op, compare_text(t, &pat.text)),
                 _ => false,
             },
         }
@@ -179,26 +208,27 @@ impl Criterion {
 
     /// Whether a cell value satisfies the criterion.
     pub(crate) fn matches(&self, v: &Value) -> bool {
+        // Called once per cell of a criteria range: nothing here allocates or copies the value.
         let v = match v {
-            Value::Array(a) => a.data.first().cloned().unwrap_or(Value::Empty),
-            other => other.clone(),
+            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+            other => other,
         };
         if self.bare_empty {
-            return matches!(&v, Value::Empty) || matches!(&v, Value::Text(t) if t.is_empty());
+            return matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty());
         }
         match &self.operand {
-            Operand::Blank => self.matches_blank(&v),
-            Operand::Number(n) => self.matches_number(&v, *n),
-            Operand::Bool(b) => match &v {
+            Operand::Blank => self.matches_blank(v),
+            Operand::Number(n) => self.matches_number(v, *n),
+            Operand::Bool(b) => match v {
                 Value::Bool(x) => cmp_op(self.op, x.cmp(b)),
                 _ => self.op == Op::Ne,
             },
-            Operand::Error(e) => match &v {
+            Operand::Error(e) => match v {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat) => self.matches_text(&v, pat),
-            Operand::CutText(kept) => self.matches_cut_text(&v, kept),
+            Operand::Text(pat) => self.matches_text(v, pat),
+            Operand::CutText(kept) => self.matches_cut_text(v, kept),
         }
     }
 }
@@ -386,6 +416,59 @@ mod tests {
 
     fn m(c: &str, v: Value) -> bool {
         Criterion::parse(&Value::from(c)).matches(&v)
+    }
+
+    /// The pattern read once matches exactly as `wildcard_match` reading it for each cell did.
+    #[test]
+    fn a_pattern_read_once_matches_as_wildcard_match_does() {
+        let patterns = [
+            "",
+            "a",
+            "Revenue",
+            "REVENUE",
+            "rev*",
+            "*nue",
+            "r?v*e",
+            "~*",
+            "~?x",
+            "a~",
+            "~~",
+            "*",
+            "?",
+            "\u{130}stanbul",
+            "istanbul",
+            "Stra\u{df}e",
+            "\u{c9}t\u{e9}",
+            "x*y*z",
+        ];
+        let texts = [
+            "",
+            "a",
+            "A",
+            "Revenue",
+            "revenue",
+            "Revenues",
+            "Rev",
+            "*",
+            "?x",
+            "a~",
+            "~",
+            "\u{130}stanbul",
+            "istanbul",
+            "ISTANBUL",
+            "strasse",
+            "Stra\u{df}e",
+            "\u{e9}T\u{c9}",
+            "xyz",
+            "x-y-z",
+            "Cash & equivalents",
+        ];
+        for p in patterns {
+            let pat = TextPattern::new(p);
+            for t in texts {
+                assert_eq!(pat.matches_whole(t), wildcard_match(p, t), "pattern {p:?}, text {t:?}");
+            }
+        }
     }
 
     #[test]
