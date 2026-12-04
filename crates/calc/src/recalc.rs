@@ -1171,7 +1171,7 @@ pub(crate) mod tests {
             // Each digit 0-9 is in A 200 times; B is twice A.
             assert_eq!(host.results.get(k), Some(&Value::Number((i % 10) as f64 * 2.0 * 200.0)), "D{}", i + 1);
         }
-        assert_eq!(host.shared_hits, 2 * 199, "two columns, read once each");
+        assert_eq!(host.shared_hits, 2 * 198, "two columns, kept from their second read");
         // The criteria column was indexed once, at its second use, and the index kept.
         assert_eq!(host.criteria_indexes.len(), 1);
         assert!(host.criteria_indexes.values().all(|(_, index)| index.is_some()));
