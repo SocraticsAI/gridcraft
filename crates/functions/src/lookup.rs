@@ -1,15 +1,110 @@
+// Modified by Socratics, 2026: exact lookups use the host's `LookupIndex` when it keeps one. See MODIFICATIONS.md.
 //! Lookup and reference functions over evaluated arrays: VLOOKUP, HLOOKUP, LOOKUP, MATCH,
 //! XLOOKUP, XMATCH, INDEX, ROWS, COLUMNS, TRANSPOSE, ADDRESS.
 //!
 //! Reference-only behaviour (INDEX returning a reference, OFFSET, ROW…) belongs to the host.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use gridcraft_core::{Array, CellError, Value, col_to_letters, compare};
 
 use crate::criteria::{has_wildcards, lookup_equal};
 use crate::util::{R, arg, array_val, as_array, has, int, num, opt_bool, opt_int, opt_num, text, text_val};
 use crate::{Arg, Ctx, FnSpec};
+
+// ---------------------------------------------------------------------------------------------
+// Lookup index
+
+/// Which vector of an array a [`LookupIndex`] files: the first column (VLOOKUP's keys, a column
+/// MATCH, XMATCH or XLOOKUP searches) or the first row (HLOOKUP's keys, a row they search).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LookupAxis {
+    FirstColumn,
+    FirstRow,
+}
+
+/// What an exact lookup compares a value by (`lookup_equal` without wildcards): a number exactly
+/// (0 and -0 alike), text by its lower-cased characters (equal at every level of `compare_text`
+/// exactly when those are), a boolean, an error, or a blank.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum LookupKey {
+    Number(u64),
+    Text(String),
+    Bool(bool),
+    Error(CellError),
+    Empty,
+}
+
+/// The key of `v`; `None` for a value no lookup finds (NaN, which equals nothing, or an array).
+fn lookup_key(v: &Value) -> Option<LookupKey> {
+    Some(match v {
+        Value::Number(n) if n.is_nan() => return None,
+        Value::Number(n) => LookupKey::Number((n + 0.0).to_bits()),
+        Value::Text(t) => LookupKey::Text(t.chars().flat_map(char::to_lowercase).collect()),
+        Value::Bool(b) => LookupKey::Bool(*b),
+        Value::Error(e) => LookupKey::Error(*e),
+        Value::Empty => LookupKey::Empty,
+        Value::Array(_) => return None,
+    })
+}
+
+/// The first and last position of each value in an array's first column or row, by what an exact
+/// lookup compares it by. The exact lookups (MATCH type 0, VLOOKUP and HLOOKUP with FALSE, XMATCH
+/// and XLOOKUP with match mode 0, or 2 without wildcards, searching from either end) find a needle
+/// here instead of comparing it with each entry, when the host keeps an index of a block many of
+/// them search ([`crate::Ctx::lookup_index`]).
+#[derive(Debug, Default)]
+pub struct LookupIndex {
+    first: HashMap<LookupKey, u32>,
+    last: HashMap<LookupKey, u32>,
+}
+
+impl LookupIndex {
+    /// Files every entry of `values`' first column or row; `None` when it has more entries than a
+    /// position holds.
+    pub fn build(values: &Array, axis: LookupAxis) -> Option<LookupIndex> {
+        let len = match axis {
+            LookupAxis::FirstColumn => values.rows,
+            LookupAxis::FirstRow => values.cols,
+        };
+        let mut index = LookupIndex::default();
+        for i in 0..len {
+            let v = match axis {
+                LookupAxis::FirstColumn => values.get(i, 0),
+                LookupAxis::FirstRow => values.get(0, i),
+            };
+            let Some(key) = lookup_key(v.unwrap_or(&Value::Empty)) else { continue };
+            let i = u32::try_from(i).ok()?;
+            index.last.insert(key.clone(), i);
+            index.first.entry(key).or_insert(i);
+        }
+        Some(index)
+    }
+
+    /// The first (or with `reverse` the last) position holding a value equal to `x`; `None` when
+    /// there is none.
+    fn find(&self, x: &Value, reverse: bool) -> Option<usize> {
+        let key = lookup_key(x)?;
+        let map = if reverse { &self.last } else { &self.first };
+        map.get(&key).map(|&p| p as usize)
+    }
+}
+
+/// An exact search of `v`'s first column or row through the host's index: `Some(found)` when the
+/// host keeps one and the search is one it answers (not a wildcard pattern), `None` otherwise.
+fn indexed_exact(ctx: &mut dyn Ctx, v: &Value, axis: LookupAxis, x: &Value, wild: bool, reverse: bool) -> Option<Option<usize>> {
+    if wild && matches!(x, Value::Text(t) if has_wildcards(t)) {
+        return None;
+    }
+    let Value::Array(a) = v else { return None };
+    Some(ctx.lookup_index(a, axis)?.find(x, reverse))
+}
+
+/// The axis a one-row or one-column vector is searched along.
+fn vector_axis(a: &Array) -> LookupAxis {
+    if a.cols == 1 { LookupAxis::FirstColumn } else { LookupAxis::FirstRow }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Search helpers
@@ -135,10 +230,11 @@ fn row(a: &Array, r: usize) -> Vec<Value> {
 // ---------------------------------------------------------------------------------------------
 // VLOOKUP / HLOOKUP / LOOKUP / MATCH
 
-fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
+fn vh_lookup(args: &[Arg], vertical: bool, ctx: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
-    let table = as_array(&arg(args, 1)?.value);
-    if let Value::Error(e) = &arg(args, 1)?.value {
+    let tv = &arg(args, 1)?.value;
+    let table = as_array(tv);
+    if let Value::Error(e) = tv {
         return Err(*e);
     }
     let idx = num(args, 2)?;
@@ -148,11 +244,18 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     }
     let idx = (idx.trunc() as usize).saturating_sub(1);
     let approx = opt_bool(args, 3, true)?;
-    let (keys, len) = if vertical { (column(&table, 0), table.cols) } else { (row(&table, 0), table.rows) };
+    let (len, axis) = if vertical { (table.cols, LookupAxis::FirstColumn) } else { (table.rows, LookupAxis::FirstRow) };
     if idx >= len {
         return Err(CellError::Ref);
     }
-    let pos = if approx { bsearch_last(&x, &keys, false) } else { find_exact(&x, &keys, true, false) };
+    let indexed = if approx { None } else { indexed_exact(ctx, tv, axis, &x, true, false) };
+    let pos = match indexed {
+        Some(found) => found,
+        None => {
+            let keys = if vertical { column(&table, 0) } else { row(&table, 0) };
+            if approx { bsearch_last(&x, &keys, false) } else { find_exact(&x, &keys, true, false) }
+        }
+    };
     let pos = pos.ok_or(CellError::NA)?;
     let v = if vertical { table.get(pos, idx) } else { table.get(idx, pos) };
     // An empty target stays blank, as in Excel: ISBLANK sees it as blank and `&` /
@@ -160,12 +263,12 @@ fn vh_lookup(args: &[Arg], vertical: bool) -> R<Value> {
     Ok(v.cloned().unwrap_or(Value::Empty))
 }
 
-fn vlookup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    vh_lookup(a, true)
+fn vlookup(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    vh_lookup(a, true, c)
 }
 
-fn hlookup(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    vh_lookup(a, false)
+fn hlookup(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    vh_lookup(a, false, c)
 }
 
 fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
@@ -205,14 +308,23 @@ fn lookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
 }
 
-fn match_fn(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn match_fn(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
     let av = &arg(args, 1)?.value;
     if let Value::Error(e) = av {
         return Err(*e);
     }
-    let hay = vector(&as_array(av)).ok_or(CellError::NA)?;
+    let arr = as_array(av);
+    if arr.rows != 1 && arr.cols != 1 {
+        return Err(CellError::NA);
+    }
     let mt = opt_num(args, 2, 1.0)?;
+    if mt == 0.0
+        && let Some(found) = indexed_exact(c, av, vector_axis(&arr), &x, true, false)
+    {
+        return found.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA);
+    }
+    let hay = vector(&arr).ok_or(CellError::NA)?;
     let pos = if mt == 0.0 {
         find_exact(&x, &hay, true, false)
     } else if mt > 0.0 {
@@ -297,7 +409,7 @@ fn bsearch_exact(x: &Value, hay: &[Value], desc: bool) -> Option<usize> {
     if binary_order(v, x, desc) == Ordering::Equal { Some(p) } else { None }
 }
 
-fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn xlookup(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
@@ -309,7 +421,9 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let la = as_array(lv);
     let ra = as_array(rv);
-    let hay = vector(&la).ok_or(CellError::Value)?;
+    if la.rows != 1 && la.cols != 1 {
+        return Err(CellError::Value);
+    }
     // Orientation: a column lookup returns rows of the return array; a row lookup returns columns.
     let vertical = if la.rows == 1 && la.cols == 1 { ra.rows == 1 || ra.cols != 1 } else { la.cols == 1 };
     if vertical && ra.rows != la.rows || !vertical && ra.cols != la.cols {
@@ -317,7 +431,7 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
     let mm = if has(args, 4) { opt_int(args, 4, 0)? } else { 0 };
     let sm = if has(args, 5) { opt_int(args, 5, 1)? } else { 1 };
-    match xsearch(&x, &hay, mm, sm)? {
+    match x_find(c, lv, &la, &x, mm, sm)? {
         Some(p) => {
             if vertical {
                 let r = row(&ra, p);
@@ -343,16 +457,32 @@ fn xlookup(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     }
 }
 
-fn xmatch(args: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
+fn xmatch(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let x = needle(args, 0)?;
     let lv = &arg(args, 1)?.value;
     if let Value::Error(e) = lv {
         return Err(*e);
     }
-    let hay = vector(&as_array(lv)).ok_or(CellError::Value)?;
+    let la = as_array(lv);
+    if la.rows != 1 && la.cols != 1 {
+        return Err(CellError::Value);
+    }
     let mm = if has(args, 2) { int(args, 2)? } else { 0 };
     let sm = if has(args, 3) { int(args, 3)? } else { 1 };
-    xsearch(&x, &hay, mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
+    x_find(c, lv, &la, &x, mm, sm)?.map(|p| Value::Number((p + 1) as f64)).ok_or(CellError::NA)
+}
+
+/// XMATCH's search of the vector `la` (the value `lv`): through the host's index for an exact
+/// match (mode 0, or 2 without wildcards) from either end, else [`xsearch`].
+fn x_find(ctx: &mut dyn Ctx, lv: &Value, la: &Array, x: &Value, mm: i64, sm: i64) -> R<Option<usize>> {
+    if matches!(mm, 0 | 2)
+        && matches!(sm, 1 | -1)
+        && let Some(found) = indexed_exact(ctx, lv, vector_axis(la), x, mm == 2, sm == -1)
+    {
+        return Ok(found);
+    }
+    let hay = vector(la).ok_or(CellError::Value)?;
+    xsearch(x, &hay, mm, sm)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -852,5 +982,138 @@ mod tests {
         is_err(ev("ADDRESS", vec![n(0.0), n(1.0)]), CellError::Value);
         is_err(ev("ADDRESS", vec![n(1.0), n(16385.0)]), CellError::Value);
         is_err(ev("ADDRESS", vec![n(1.0), n(1.0), n(5.0)]), CellError::Value);
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use std::sync::Arc;
+
+    use gridcraft_core::{Array, CellError, Value};
+
+    use super::{LookupAxis, LookupIndex, find_exact};
+    use crate::util::testutil::TestCtx;
+    use crate::{Arg, Ctx};
+
+    /// A host that indexes every array it is asked about.
+    struct Indexing(TestCtx);
+    impl Ctx for Indexing {
+        fn date_system(&self) -> gridcraft_core::DateSystem {
+            self.0.date_system()
+        }
+        fn now_serial(&self) -> f64 {
+            self.0.now_serial()
+        }
+        fn random(&mut self) -> f64 {
+            self.0.random()
+        }
+        fn lookup_index(&mut self, values: &Arc<Array>, axis: LookupAxis) -> Option<Arc<LookupIndex>> {
+            LookupIndex::build(values, axis).map(Arc::new)
+        }
+    }
+
+    /// Keys an exact lookup tells apart, with repeats (first and last differ).
+    fn keys() -> Vec<Value> {
+        let kinds = [
+            Value::from("IS|41000 Agile Teams Income"),
+            Value::from("is|41000 agile teams income"),
+            Value::from("Revenue"),
+            Value::from("REVENUE"),
+            Value::from("Rev*"),
+            Value::from("\u{130}stanbul"),
+            Value::from("i\u{307}stanbul"),
+            Value::from("istanbul"),
+            Value::from("\u{212a}elvin"),
+            Value::from("kelvin"),
+            Value::Number(0.3),
+            Value::Number(0.1 + 0.2),
+            Value::Number(-0.0),
+            Value::Number(0.0),
+            Value::Number(202101.0),
+            Value::from("202101"),
+            Value::Bool(true),
+            Value::Error(CellError::NA),
+            Value::Empty,
+            Value::Number(f64::NAN),
+        ];
+        (0..300).map(|i| kinds[(i * 7 + i / 5) % kinds.len()].clone()).collect()
+    }
+
+    fn needles() -> Vec<Value> {
+        let mut out = keys().into_iter().take(20).collect::<Vec<_>>();
+        out.extend([
+            Value::from("rev*"),
+            Value::from("Rev?nue"),
+            Value::from("missing"),
+            Value::Number(5.0),
+            Value::Bool(false),
+            Value::Error(CellError::Div0),
+        ]);
+        out
+    }
+
+    #[test]
+    fn an_index_finds_what_an_exact_scan_finds() {
+        let hay = keys();
+        let col = Array::new(hay.len(), 1, hay.clone()).unwrap();
+        let row = Array::new(1, hay.len(), hay.clone()).unwrap();
+        let (by_col, by_row) = (LookupIndex::build(&col, LookupAxis::FirstColumn).unwrap(), LookupIndex::build(&row, LookupAxis::FirstRow).unwrap());
+        for x in needles() {
+            for reverse in [false, true] {
+                let scanned = find_exact(&x, &hay, false, reverse);
+                assert_eq!(by_col.find(&x, reverse), scanned, "{x:?} reverse={reverse}");
+                assert_eq!(by_row.find(&x, reverse), scanned, "{x:?} reverse={reverse} by row");
+            }
+        }
+    }
+
+    fn arr(rows: usize, cols: usize, data: Vec<Value>) -> Arg {
+        Arg { value: Value::Array(Arc::new(Array::new(rows, cols, data).unwrap())), from_ref: true, blank_value: false }
+    }
+
+    #[test]
+    fn exact_lookups_give_the_same_results_with_an_index() {
+        let hay = keys();
+        let n = hay.len();
+        let col = arr(n, 1, hay.clone());
+        let row = arr(1, n, hay.clone());
+        let results: Vec<Value> = (0..n).map(|i| Value::Number(i as f64 * 10.0)).collect();
+        let mut table = Vec::new();
+        for (k, v) in hay.iter().zip(&results) {
+            table.push(k.clone());
+            table.push(v.clone());
+        }
+        let vtable = arr(n, 2, table);
+        let mut htable = hay.clone();
+        htable.extend(results.iter().cloned());
+        let htable = arr(2, n, htable);
+        let res_col = arr(n, 1, results.clone());
+        for x in needles() {
+            let x = Arg::val(x);
+            let mut cases: Vec<(&str, Vec<Arg>)> = vec![
+                ("MATCH", vec![x.clone(), col.clone(), Arg::val(0.0)]),
+                ("MATCH", vec![x.clone(), row.clone(), Arg::val(0.0)]),
+                ("VLOOKUP", vec![x.clone(), vtable.clone(), Arg::val(2.0), Arg::val(false)]),
+                ("HLOOKUP", vec![x.clone(), htable.clone(), Arg::val(2.0), Arg::val(false)]),
+                ("XLOOKUP", vec![x.clone(), col.clone(), res_col.clone()]),
+            ];
+            for mm in [0.0, 2.0] {
+                for sm in [1.0, -1.0] {
+                    cases.push(("XMATCH", vec![x.clone(), col.clone(), Arg::val(mm), Arg::val(sm)]));
+                    cases.push(("XLOOKUP", vec![x.clone(), col.clone(), res_col.clone(), Arg::val("none"), Arg::val(mm), Arg::val(sm)]));
+                }
+            }
+            for (name, args) in cases {
+                let spec = crate::lookup(name).unwrap();
+                let plain = crate::call(spec, &args, &mut TestCtx::default());
+                let indexed = crate::call(spec, &args, &mut Indexing(TestCtx::default()));
+                assert_eq!(
+                    format!("{plain:?}"),
+                    format!("{indexed:?}"),
+                    "{name} {:?}",
+                    args.iter().map(|a| a.value.clone()).take(1).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }
