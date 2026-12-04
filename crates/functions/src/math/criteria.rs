@@ -1,5 +1,6 @@
 // Modified by Socratics, 2026: `=` criteria are looked up in the host's `CriteriaIndex` when it keeps one. See MODIFICATIONS.md.
 use std::borrow::Cow;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{Arg, Array, CellError, Criterion, Ctx, R, Value, as_array, has, num_val};
@@ -28,7 +29,7 @@ fn criteria_positions(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ct
     // A text criterion over 255 characters is `#VALUE!` only when there is a single criteria
     // pair. With two or more pairs Excel matches its first 255 characters instead.
     let single_pair = rest.len() == 2;
-    let mut pairs: Vec<(Cow<'_, Array>, Criterion, &Value)> = Vec::with_capacity(rest.len() / 2);
+    let mut pairs: Vec<(Cow<'_, Array>, Rc<Criterion>, &Value)> = Vec::with_capacity(rest.len() / 2);
     for pair in rest.chunks(2) {
         let (Some(range), Some(crit)) = (pair.first(), pair.get(1)) else { return Err(CellError::Value) };
         let r = as_array(&range.value);
@@ -36,8 +37,17 @@ fn criteria_positions(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ct
             return Err(CellError::Value);
         }
         let scalar = crit.value.scalar();
-        let c = if single_pair { Criterion::parse_arg(&scalar)? } else { Criterion::parse_arg_truncated(&scalar) };
+        let c = Criterion::parse_arg_shared(&scalar, !single_pair)?;
         pairs.push((r, c, &range.value));
+    }
+    // Every criterion an equality: one lookup in an index of all the blocks together.
+    if pairs.len() >= 2 && pairs.iter().all(|(_, c, v)| c.indexed() && matches!(v, Value::Array(_))) {
+        let blocks: Vec<Arc<Array>> = pairs.iter().filter_map(|(_, _, v)| if let Value::Array(a) = v { Some(a.clone()) } else { None }).collect();
+        if let Some(index) = ctx.multi_criteria_index(&blocks)
+            && let Some(found) = index.positions(pairs.iter().map(|(_, c, _)| &**c))
+        {
+            return Ok(found.iter().map(|&p| p as usize).collect());
+        }
     }
     // The shortest list of positions an index gives, and the pair it answers for.
     let mut best: Option<(usize, Arc<CriteriaIndex>, usize)> = None;
@@ -133,7 +143,7 @@ fn single_positions(ctx: &mut dyn Ctx, arg: &Value, range: &Array, c: &Criterion
 pub(super) fn countif(a: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
     let arg = &crate::util::arg(a, 0)?.value;
     let range = as_array(arg);
-    let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
+    let c = Criterion::parse_arg_shared(&crate::util::arg(a, 1)?.value.scalar(), false)?;
     num_val(single_positions(ctx, arg, &range, &c).len() as f64)
 }
 
@@ -143,7 +153,7 @@ pub(super) fn countif(a: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
 fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
     let arg = &crate::util::arg(a, 0)?.value;
     let range = as_array(arg);
-    let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
+    let c = Criterion::parse_arg_shared(&crate::util::arg(a, 1)?.value.scalar(), false)?;
     let sum_range = if has(a, 2) { Some(as_array(&crate::util::arg(a, 2)?.value)) } else { None };
     let cols = range.cols.max(1);
     let mut out = Vec::new();
@@ -178,6 +188,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Arg, Array, CriteriaIndex, Ctx, Value};
+    use crate::criteria::MultiCriteriaIndex;
     use crate::util::testutil::TestCtx;
 
     /// A host that indexes every array it is asked about.
@@ -195,6 +206,33 @@ mod tests {
         fn criteria_index(&mut self, values: &Arc<Array>) -> Option<Arc<CriteriaIndex>> {
             CriteriaIndex::build(values).map(Arc::new)
         }
+        fn multi_criteria_index(&mut self, blocks: &[Arc<Array>]) -> Option<Arc<MultiCriteriaIndex>> {
+            let refs: Vec<&Array> = blocks.iter().map(|b| b.as_ref()).collect();
+            MultiCriteriaIndex::build(&refs).map(Arc::new)
+        }
+    }
+
+    /// Positions an index of two blocks together finds for a pair of criteria are those both
+    /// criteria accept, cell by cell (numeric text, case, 15-digit numbers included).
+    #[test]
+    fn an_index_of_blocks_together_finds_what_both_criteria_accept() {
+        let a = Array::new(230, 1, column(230)).unwrap();
+        let mut shifted = column(230);
+        shifted.rotate_left(5);
+        let b = Array::new(230, 1, shifted).unwrap();
+        let index = MultiCriteriaIndex::build(&[&a, &b]).unwrap();
+        let mut answered = 0;
+        for x in criteria() {
+            for y in criteria() {
+                let (cx, cy) = (crate::criteria::Criterion::parse(&x), crate::criteria::Criterion::parse(&y));
+                let scanned: Vec<u32> = (0..230).filter(|&i| cx.matches(&a.data[i]) && cy.matches(&b.data[i])).map(|i| i as u32).collect();
+                if let Some(found) = index.positions([&cx, &cy].into_iter()) {
+                    assert_eq!(found, scanned.as_slice(), "{x:?} and {y:?}");
+                    answered += 1;
+                }
+            }
+        }
+        assert_eq!(answered, 20 * 20);
     }
 
     /// A column of every kind of value a criterion tells apart: numbers equal to 15 digits and

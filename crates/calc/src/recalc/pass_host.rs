@@ -29,6 +29,9 @@ const INDEXED_CELLS: u64 = 1024;
 /// An index kept for a pass, with the array it was built from (`None`: the array can't be indexed).
 type HeldIndex<I> = (std::sync::Arc<Array>, Option<std::sync::Arc<I>>);
 
+/// An index of several blocks kept for a pass, with the arrays it was built from.
+type HeldMultiIndex = (Vec<std::sync::Arc<Array>>, Option<std::sync::Arc<gridcraft_functions::MultiCriteriaIndex>>);
+
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
@@ -122,6 +125,11 @@ pub(super) struct PassHost<'a> {
     /// Indexes of lookup vectors (`Host::lookup_index`) by array address and axis, each with the
     /// array it was built from, as `criteria_indexes` keeps them.
     pub(super) lookup_indexes: HashMap<(usize, gridcraft_functions::LookupAxis), HeldIndex<gridcraft_functions::LookupIndex>>,
+    /// Indexes of several criteria blocks together (`Host::multi_criteria_index`) by the arrays'
+    /// addresses in order, each with the arrays they were built from.
+    pub(super) multi_indexes: HashMap<Vec<usize>, HeldMultiIndex>,
+    /// Times `*IFS` functions asked for an index of blocks not built yet, by addresses.
+    multi_asks: HashMap<Vec<usize>, u32>,
     /// Times exact lookups asked for an index not built yet, by address and axis.
     lookup_asks: HashMap<(usize, gridcraft_functions::LookupAxis), u32>,
     /// The block each array in `shared_reads` was read from, by address: only those arrays, which
@@ -177,6 +185,8 @@ impl<'a> PassHost<'a> {
             shared_addresses: HashMap::default(),
             lookup_indexes: HashMap::default(),
             lookup_asks: HashMap::default(),
+            multi_indexes: HashMap::default(),
+            multi_asks: HashMap::default(),
             #[cfg(test)]
             shared_hits: 0,
         }
@@ -845,6 +855,31 @@ impl Host for PassHost<'_> {
         }
         let index = gridcraft_functions::CriteriaIndex::build(values).map(std::sync::Arc::new);
         self.criteria_indexes.insert(address, (values.clone(), index.clone()));
+        index
+    }
+    fn multi_criteria_index(&mut self, blocks: &[std::sync::Arc<Array>]) -> Option<std::sync::Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        // As `criteria_index`: not while iterating, nor for small blocks, and only blocks shared
+        // among formulas.
+        if self.iterate || blocks.iter().any(|b| (b.data.len() as u64) < INDEXED_CELLS) {
+            return None;
+        }
+        let key: Vec<usize> = blocks.iter().map(|b| std::sync::Arc::as_ptr(b) as usize).collect();
+        if let Some((held, index)) = self.multi_indexes.get(&key)
+            && held.iter().zip(blocks).all(|(h, b)| std::sync::Arc::ptr_eq(h, b))
+        {
+            return index.clone();
+        }
+        if !blocks.iter().all(|b| self.is_shared(b)) {
+            return None;
+        }
+        let asks = self.multi_asks.entry(key.clone()).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let refs: Vec<&Array> = blocks.iter().map(|b| b.as_ref()).collect();
+        let index = gridcraft_functions::MultiCriteriaIndex::build(&refs).map(std::sync::Arc::new);
+        self.multi_indexes.insert(key, (blocks.to_vec(), index.clone()));
         index
     }
     fn lookup_index(

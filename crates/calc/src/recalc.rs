@@ -1211,6 +1211,38 @@ pub(crate) mod tests {
         assert_eq!(host.lookup_indexes.len(), 1);
     }
 
+    /// Two hundred two-criteria SUMIFS over the same 2,000-row columns: one index of both criteria
+    /// columns together answers each, with the sums a scan gives.
+    #[test]
+    fn multi_criteria_sums_share_one_index_of_their_columns() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 2_000u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r % 10))));
+            sh.cells.set(CellRef::new(r, 1), Cell::value(Value::text(if r % 4 == 0 { "Wages" } else { "Bonus" })));
+            sh.cells.set(CellRef::new(r, 2), Cell::value(Value::Number(f64::from(r))));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 4))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let kind = if i % 2 == 0 { "wages" } else { "BONUS" };
+            let text = format!("=SUMIFS(C1:C{rows},A1:A{rows},{},B1:B{rows},\"{kind}\")", i % 10);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            let want: u32 = (0..rows).filter(|r| r % 10 == (i % 10) as u32 && (r % 4 == 0) == (i % 2 == 0)).sum();
+            assert_eq!(host.results.get(k), Some(&Value::Number(f64::from(want))), "E{}", i + 1);
+        }
+        assert_eq!(host.multi_indexes.len(), 1);
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

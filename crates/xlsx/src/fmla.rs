@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: `from_file_parsed`, a formula read with one parse. See MODIFICATIONS.md.
 //! Formula text conversion between the model (canonical text, no `=`) and files (`_xlfn.`
 //! prefixes for newer functions).
 
@@ -153,10 +154,19 @@ fn strip_param_prefix(n: String) -> String {
 
 /// Formula text read from a file → model text (strips prefixes when it parses).
 pub fn from_file(text: &str) -> String {
+    from_file_parsed(text).0
+}
+
+/// [`from_file`] with the tree it printed (`None` when the text doesn't parse), so a reader
+/// building the cell's formula needn't parse the model text again.
+pub fn from_file_parsed(text: &str) -> (String, Option<Expr>) {
     let body = text.strip_prefix('=').unwrap_or(text);
     match gridcraft_formula::parse(body) {
-        Ok(e) => gridcraft_formula::print(&strip_param_prefixes(e)),
-        Err(_) => body.to_string(),
+        Ok(e) => {
+            let e = strip_param_prefixes(e);
+            (gridcraft_formula::print(&e), Some(e))
+        }
+        Err(_) => (body.to_string(), None),
     }
 }
 
