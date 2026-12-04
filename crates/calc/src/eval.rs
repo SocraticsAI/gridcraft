@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`). See MODIFICATIONS.md.
 //! The formula evaluator.
 //!
 //! Expressions evaluate to [`Ev`]: a value, a reference (one or more areas, kept unresolved so
@@ -113,6 +114,14 @@ pub trait Host {
     /// Values of a block, row-major. Hosts can override with a sparse fast path.
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
+    }
+    /// A block's values as an array of its shape (`#VALUE!` if it can't be one), as a formula
+    /// reading the block as a whole gets them. A host that keeps the workbook unchanged while
+    /// evaluating can hand the formulas reading the same large block one shared array.
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Value {
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let data = self.range_values(sheet, range);
+        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
     }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
@@ -343,8 +352,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        self.host.range_array(a.sheet, range)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's

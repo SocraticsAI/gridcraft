@@ -115,6 +115,17 @@ carries a notice on its first line.
    redo do. Files: `crates/calc` (`src/eval/special.rs`, `src/tests.rs`), `crates/engine` (`tests/it/main.rs`,
    the new `tests/it/static_names.rs`). Meant for upstream.
 
+6. **Faster criteria functions over large blocks** (2026). On the same databook, 1,887 SUMIFS over the same
+   11,679-row columns took about 80% of a full recalculation. Two changes, which give the same values: a text
+   criterion (COUNTIF, SUMIFS, DCOUNT…) tokenizes and lower-cases its pattern once, and matches a cell without
+   copying it (a pattern without wildcards is compared character by character); and the formulas of one
+   recalculation pass share one array of a block of 1,024 cells or more that they read as a whole
+   (`Host::range_array`, kept by `PassHost`), instead of each reading it again. A shared array is used only when
+   it was read with no formula in it abandoned for a deeper one or out of stack, no circular reference met, and
+   no spill laid out since; iterative calculation shares nothing. Full recalculation of the databook went from
+   11.5 s to 0.7 s. Files: `crates/functions` (`src/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
+   `src/recalc/pass_host.rs`, `src/tests.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as
