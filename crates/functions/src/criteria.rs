@@ -89,7 +89,9 @@ fn number_key(x: f64) -> Option<IndexKey> {
     if x.is_nan() {
         return None;
     }
-    let r = if !x.is_finite() || x == 0.0 { x } else { format!("{x:.14e}").parse().unwrap_or(x) };
+    // A whole number under 10^15 has at most 15 digits: rounding keeps it (the common case of
+    // dates, periods and account numbers, without the text round trip).
+    let r = if !x.is_finite() || x == 0.0 || (x.fract() == 0.0 && x.abs() < 1e15) { x } else { format!("{x:.14e}").parse().unwrap_or(x) };
     Some(IndexKey::Number((r + 0.0).to_bits()))
 }
 
@@ -131,7 +133,7 @@ impl CriteriaIndex {
 
     /// The positions `c` accepts, ascending; `None` when `c` isn't an equality the index answers.
     pub(crate) fn positions(&self, c: &Criterion) -> Option<&[u32]> {
-        Some(self.buckets.get(&c.index_key()?).map_or(&[][..], Vec::as_slice))
+        Some(self.buckets.get(c.key()?).map_or(&[][..], Vec::as_slice))
     }
 }
 
@@ -142,16 +144,18 @@ pub(crate) struct Criterion {
     operand: Operand,
     /// The criterion was a bare `""` (or empty cell text): matches blanks and empty strings.
     bare_empty: bool,
+    /// [`Criterion::index_key`], worked out at its first use.
+    key: std::cell::OnceCell<Option<IndexKey>>,
 }
 
 impl Criterion {
     /// Parses a criterion value the way COUNTIF does.
     pub(crate) fn parse(v: &Value) -> Criterion {
         match v {
-            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false },
-            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false },
-            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false },
-            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false },
+            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false, key: std::cell::OnceCell::new() },
             Value::Array(a) => Criterion::parse(a.data.first().unwrap_or(&Value::Empty)),
             Value::Text(t) => Criterion::parse_text(t),
         }
@@ -188,7 +192,7 @@ impl Criterion {
                         }
                         // The cut falls between the two halves of `c`.
                         let (op, rest) = split_op(&t[..i]);
-                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false };
+                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false, key: std::cell::OnceCell::new() };
                     }
                     units += c.len_utf16();
                 }
@@ -200,7 +204,7 @@ impl Criterion {
 
     fn parse_text(t: &str) -> Criterion {
         if t.is_empty() {
-            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true };
+            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true, key: std::cell::OnceCell::new() };
         }
         let (op, rest) = split_op(t);
         let operand = if rest.is_empty() {
@@ -216,7 +220,7 @@ impl Criterion {
         } else {
             Operand::Text(TextPattern::new(rest))
         };
-        Criterion { op, operand, bare_empty: false }
+        Criterion { op, operand, bare_empty: false, key: std::cell::OnceCell::new() }
     }
 
     fn matches_blank(&self, v: &Value) -> bool {
@@ -285,7 +289,12 @@ impl Criterion {
 
     /// Whether a [`CriteriaIndex`] can answer this criterion.
     pub(crate) fn indexed(&self) -> bool {
-        self.index_key().is_some()
+        self.key().is_some()
+    }
+
+    /// [`Criterion::index_key`], worked out once.
+    fn key(&self) -> Option<&IndexKey> {
+        self.key.get_or_init(|| self.index_key()).as_ref()
     }
 
     /// Whether a cell value satisfies the criterion.
@@ -498,6 +507,43 @@ mod tests {
 
     fn m(c: &str, v: Value) -> bool {
         Criterion::parse(&Value::from(c)).matches(&v)
+    }
+
+    /// Two numbers share a `number_key` exactly when `compare_numbers` finds them equal.
+    #[test]
+    fn number_keys_agree_with_compare_numbers() {
+        let xs = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            202101.0,
+            46387.0,
+            999_999_999_999_999.0,
+            1e15,
+            1e15 + 2.0,
+            1_000_000_000_000_001.0,
+            0.3,
+            0.1 + 0.2,
+            5.0,
+            5.000000000000001,
+            5.00000000000001,
+            123456789.12345678,
+            123456789.12345679,
+            1e-300,
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -46387.5,
+            2.5e-7,
+        ];
+        for a in xs {
+            for b in xs {
+                let equal = compare_numbers(a, b) == Ordering::Equal;
+                assert_eq!(number_key(a) == number_key(b), equal, "{a:e} vs {b:e}");
+            }
+        }
+        assert_eq!(number_key(f64::NAN), None);
     }
 
     /// The pattern read once matches exactly as `wildcard_match` reading it for each cell did.

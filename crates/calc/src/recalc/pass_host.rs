@@ -291,6 +291,22 @@ impl PassHost<'_> {
         shared.is_some_and(|(_, a)| std::sync::Arc::ptr_eq(a, values))
     }
 
+    /// Adds the formulas of a block not calculated yet, and not in progress or waiting, to those
+    /// `calculate` takes on before the suspended evaluations restart.
+    fn queue_pending_in(&mut self, sheet: usize, range: RangeRef) {
+        let Some(sh) = self.wb.sheet(sheet) else { return };
+        for (c, cell) in sh.cells.iter_range(range) {
+            let k = (sheet, c);
+            if (cell.formula.is_some() || cell.py.is_some())
+                && self.pending.contains(&k)
+                && !self.in_progress.contains(&k)
+                && !self.waiting.contains(&k)
+            {
+                self.also.push(k);
+            }
+        }
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -744,9 +760,20 @@ impl Host for PassHost<'_> {
         out
     }
     fn range_array(&mut self, sheet: usize, range: RangeRef) -> Value {
+        // Unwinding to `calculate`: whatever this evaluation reads is thrown away.
+        if self.suspend.is_some() {
+            return Value::Error(CellError::Calc);
+        }
         let (h, w) = (range.height() as usize, range.width() as usize);
         let read = |host: &mut Self| {
             let data = host.range_values(sheet, range);
+            if host.suspend.is_some() {
+                // A formula in the block was needed deeper than `MAX_NESTED` (a long chain down a
+                // column): the read is abandoned and retried. The block's other formulas still to
+                // be calculated are calculated from the top first, as the ones read at the limit
+                // are, so that it is retried once, not once per `MAX_NESTED` levels of the chain.
+                host.queue_pending_in(sheet, range);
+            }
             Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
         };
         if self.iterate || u64::from(range.height()) * u64::from(range.width()) < SHARED_READ_CELLS {
