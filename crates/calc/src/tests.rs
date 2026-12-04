@@ -3047,3 +3047,25 @@ fn same_named_sheet_names_stay_apart_in_one_rebuild_and_pass() {
     t.calc.cells_changed(&mut t.wb, &[(1, c("A1"))]);
     assert_eq!((t.num("B1"), data(&t)), (12.0, Value::Number(18.0)));
 }
+
+/// A criteria function read first in the pass meets a running balance far deeper than the nesting
+/// limit through the column it reads: every cell comes out as calculated in order, none `#CIRC!`.
+#[test]
+fn a_block_read_through_a_long_chain_gets_every_value() {
+    let mut t = T::new();
+    let rows = 2_000u32;
+    // A1 reads C's block first (row-major order); C reads the running balance in B.
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::formula(Formula::new(&format!("=SUMIFS(C2:C{0},C2:C{0},\">0\")", rows + 1))));
+    // The balance runs up the column (each row reads the one below), against the order cells are
+    // read in, so reading C2 goes the whole chain deep.
+    for r in 2..=rows + 1 {
+        let b = if r == rows + 1 { "=1".to_string() } else { format!("=B{}+1", r + 1) };
+        t.wb.sheet_mut(0).unwrap().cells.set(c(&format!("B{r}")), Cell::formula(Formula::new(&b)));
+        t.wb.sheet_mut(0).unwrap().cells.set(c(&format!("C{r}")), Cell::formula(Formula::new(&format!("=B{r}*2"))));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    for r in 2..=rows + 1 {
+        assert_eq!(t.get(&format!("C{r}")), Value::Number(f64::from(2 * (rows + 2 - r))), "C{r}");
+    }
+    assert_eq!(t.num("A1"), f64::from(rows * (rows + 1)));
+}
