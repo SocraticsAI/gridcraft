@@ -16,10 +16,15 @@ const MAX_NESTED: usize = 64;
 const MAX_ITERATION_WORK: usize = 10_000_000;
 
 /// Cells in a block from which the formulas of a pass reading it share one array of its values
-/// (`Host::range_array`): `SUMIFS(TB_Val,TB_Key,…)` in two thousand cells reads each column once.
-/// Smaller blocks, read by one formula or a few (`SUM(E5:J5)` down a column), are cheaper to read
-/// again than to keep.
-const SHARED_READ_CELLS: u64 = 1024;
+/// (`Host::range_array`): `SUMIFS(TB_Val,TB_Key,…)` in two thousand cells, or `MATCH($A2,Map_Key,0)`
+/// down 11,000 rows, reads each block once. A block is kept from its second read, so one read by a
+/// single formula (`SUMPRODUCT` of its own row) is never held. Smaller blocks (`SUM(E5:J5)`) are
+/// cheaper to read again than to look up.
+const SHARED_READ_CELLS: u64 = 64;
+
+/// Cells in a block from which criteria functions reading it get an index of it
+/// (`Host::criteria_index`); a smaller block is quicker to scan.
+const INDEXED_CELLS: u64 = 1024;
 
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
@@ -99,6 +104,8 @@ pub(super) struct PassHost<'a> {
     shared_reads: HashMap<(usize, RangeRef), (u64, std::sync::Arc<Array>)>,
     /// Times `spills` changed in this pass.
     spill_writes: u64,
+    /// Times each block of `SHARED_READ_CELLS` or more was read before it was kept.
+    block_reads: HashMap<(usize, RangeRef), u32>,
     /// Indexes of criteria blocks (`Host::criteria_index`) by array address, each with the array
     /// it was built from: held here, that array keeps its address for the rest of the pass, so an
     /// address found here is that array (`Arc::ptr_eq` checks). `None`: the block can't be indexed.
@@ -152,6 +159,7 @@ impl<'a> PassHost<'a> {
             python: HashMap::default(),
             shared_reads: HashMap::default(),
             spill_writes: 0,
+            block_reads: HashMap::default(),
             criteria_indexes: HashMap::default(),
             criteria_asks: HashMap::default(),
             shared_addresses: HashMap::default(),
@@ -731,6 +739,12 @@ impl Host for PassHost<'_> {
             }
             return Value::Array(a.clone());
         }
+        // The first read of a block isn't kept: most blocks are read by one formula.
+        let reads = self.block_reads.entry((sheet, range)).or_insert(0);
+        *reads = reads.saturating_add(1);
+        if *reads < 2 {
+            return read(self);
+        }
         // Kept only when the read is the block's final values: no formula in it was abandoned
         // for a deeper one, ran out of stack, or read a formula in progress (a circular
         // reference), and no spill was laid out while it was read.
@@ -754,7 +768,7 @@ impl Host for PassHost<'_> {
     fn criteria_index(&mut self, values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>> {
         // Iterative calculation's blocks change from one iteration to the next; small blocks are
         // cheaper to scan.
-        if self.iterate || (values.data.len() as u64) < SHARED_READ_CELLS {
+        if self.iterate || (values.data.len() as u64) < INDEXED_CELLS {
             return None;
         }
         let address = std::sync::Arc::as_ptr(values) as usize;

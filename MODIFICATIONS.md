@@ -131,6 +131,15 @@ carries a notice on its first line.
    `src/criteria.rs`, `src/math/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
    `src/recalc/pass_host.rs`). Meant for upstream.
 
+8. **ASCII text compared byte by byte; smaller blocks shared from their second read** (2026). `compare_text`
+   (lookups, sorting, `=` on text) compares ASCII text by its ASCII-lower-cased bytes, which orders it exactly as
+   the general comparison does (ASCII has nothing for its first two levels to tell apart). And a recalculation
+   pass now shares a block of 64 or more cells from its second read, rather than one of 1,024 or more from its first:
+   `MATCH($A2,Map_Key,0)` down 11,679 rows reads its 229-cell block once, and a block read by a single formula is
+   no longer held for the rest of the pass. Criteria blocks are still indexed from 1,024 cells. The databook's
+   full recalculation went from 0.58 s to 0.31 s. Files: `crates/core` (`src/value.rs`), `crates/calc`
+   (`src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as
