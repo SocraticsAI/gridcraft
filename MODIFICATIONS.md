@@ -94,6 +94,19 @@ carries a notice on its first line.
    unchanged. Files: `crates/ui-egui` (`src/{grid,keymap,ribbon}.rs`, `src/grid/keyboard.rs`,
    `src/ribbon/shortcuts.rs`, `tests/it/keyboard_shortcuts.rs`). Meant for upstream.
 
+5. **Defined names with fixed references are static precedents** (2026). A formula that used any defined name was
+   taken as dynamic, like one using INDIRECT or OFFSET, and so recalculated, with everything that reads it, after
+   every edit anywhere in the workbook: on a model whose formulas mostly read names (a 50,000-formula databook,
+   74% of them) every edit recalculated nearly everything (about 11 s). `precedents` now resolves a name whose
+   definition holds only fixed references, constants or other such names into the cells it refers to, so the
+   formula is recalculated when those cells change. A name with relative references, a dynamic definition, a
+   hidden name (the workbook's own data, which commands rewrite without rebuilding the graph), a name defined
+   through itself and a name that isn't defined (a LET or LAMBDA parameter, a table) keep the formula dynamic.
+   Every edit that changes what a name refers to (defining, editing and deleting it; inserting and deleting
+   lines, a cut-move and renaming a sheet, which rewrite it) is structural and rebuilds the graph, as undo and
+   redo do. Files: `crates/calc` (`src/eval/special.rs`, `src/tests.rs`), `crates/engine` (`tests/it/main.rs`,
+   the new `tests/it/static_names.rs`). Meant for upstream.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as

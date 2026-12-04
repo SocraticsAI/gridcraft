@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
 use super::{Area, BinOp, Ev, Expr, Reference, SheetSel, Value, Workbook};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 
@@ -28,8 +29,51 @@ pub fn resized_sum_range(sum: RangeRef, height: u32, width: u32) -> RangeRef {
 }
 
 /// Collects the static references of an expression with their sheets resolved; `dynamic` is
-/// set when the formula uses INDIRECT/OFFSET/names/tables whose targets can change.
+/// set when the formula uses INDIRECT/OFFSET/tables, or names whose targets can change (see
+/// [`name_areas`]).
 pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
+    precedents_at(wb, sheet, e, 0)
+}
+
+/// Names a definition may go through to other names before a formula reading it is taken as
+/// dynamic (a name defined through itself never ends).
+const MAX_NAME_DEPTH: usize = 8;
+
+/// The cells a defined name reads, used from `sheet`: those of its definition when the definition
+/// holds only fixed references (`'00_Setup'!$C$5`, `Data!$A$2:$A$900`, a constant, other such
+/// names). `None` makes the formula dynamic, recalculated after every edit: a name not defined (a
+/// LET or LAMBDA parameter, a table), a definition with relative references (they move with the
+/// cell using it), one that is itself dynamic, and a hidden name (the workbook's own data, which
+/// commands rewrite without rebuilding the graph).
+///
+/// A formula reading a name it resolves is recalculated only when those cells change, as if it
+/// held the references itself. Defining, editing and deleting a name, and every edit that rewrites
+/// the references in names (inserting and deleting lines, a cut-move, renaming a sheet), are
+/// structural and rebuild the graph, as do undo and redo; a LET or LAMBDA parameter that shadows a
+/// defined name adds that name's cells, which only recalculates the formula more often.
+fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize) -> Option<Vec<Area>> {
+    if depth >= MAX_NAME_DEPTH {
+        return None;
+    }
+    // Sheet-qualified `Sheet1!Name`, split at the last `!` as the evaluator does.
+    let (scope_sheet, bare) = match n.rsplit_once('!') {
+        Some((s, b)) => (wb.sheet_index(s)?, b),
+        None => (sheet, n),
+    };
+    let def = wb.name(bare, scope_sheet)?;
+    if def.hidden {
+        return None;
+    }
+    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+    if gridcraft_formula::adjust::has_relative_refs(&expr) {
+        return None;
+    }
+    // Unqualified references in a definition are on its scope sheet, else on the using sheet.
+    let (areas, dynamic) = precedents_at(wb, def.scope.unwrap_or(sheet), &expr, depth + 1);
+    (!dynamic).then_some(areas)
+}
+
+fn precedents_at(wb: &Workbook, sheet: usize, e: &Expr, depth: usize) -> (Vec<Area>, bool) {
     let mut out = Vec::new();
     let mut dynamic = false;
     let push = |out: &mut Vec<Area>, r: &Reference, range: RangeRef| match &r.sheet {
@@ -64,13 +108,17 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
         {
             dynamic = true
         }
-        Expr::Name(_) | Expr::Struct(_) => dynamic = true,
+        Expr::Name(n) => match name_areas(wb, sheet, n, depth) {
+            Some(areas) => out.extend(areas),
+            None => dynamic = true,
+        },
+        Expr::Struct(_) => dynamic = true,
         Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => dynamic = true,
         // A range ending in a function's result (`A1:INDEX(B1:B9,n)`) covers the cells between
         // the references inside it, not only those references.
         Expr::Binary(BinOp::Range, a, b) if !matches!((&**a, &**b), (Expr::Ref(_), Expr::Ref(_))) => {
-            let mut inner = precedents(wb, sheet, a).0;
-            inner.extend(precedents(wb, sheet, b).0);
+            let mut inner = precedents_at(wb, sheet, a, depth).0;
+            inner.extend(precedents_at(wb, sheet, b, depth).0);
             let mut boxes: Vec<Area> = Vec::new();
             for area in inner {
                 match boxes.iter_mut().find(|x| x.sheet == area.sheet) {

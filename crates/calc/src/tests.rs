@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
@@ -2895,4 +2896,99 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("N47", "=DCOUNT($F$2:$G$7,\"age\",$N$46:$N$47)>0");
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
+}
+
+// Defined names with fixed references are static precedents (Socratics, see MODIFICATIONS.md).
+
+fn define(t: &mut T, name: &str, scope: Option<usize>, formula: &str, hidden: bool) {
+    t.wb.names.push(gridcraft_model::DefinedName { name: name.into(), scope, formula: formula.into(), comment: String::new(), hidden });
+}
+
+/// Formulas evaluated when `at`, a cell no formula reads by reference, is typed into.
+fn evaluated_by_unrelated_edit(t: &mut T, at: &str) -> usize {
+    t.set(at, "123");
+    t.calc.last_recalc_cells
+}
+
+#[test]
+fn a_name_with_fixed_references_recalculates_only_when_its_cells_change() {
+    let mut t = T::new();
+    define(&mut t, "Rate", None, "Sheet1!$A$1", false);
+    define(&mut t, "Amounts", None, "Sheet1!$B$1:$B$3", false);
+    define(&mut t, "Tax", None, "0.25", false);
+    for (at, v) in [("A1", "2"), ("B1", "1"), ("B2", "2"), ("B3", "3")] {
+        t.set(at, v);
+    }
+    t.set("D1", "=Rate*10");
+    t.set("D2", "=SUM(Amounts)*Tax");
+    t.set("D3", "=INDEX(Amounts,MATCH(3,Amounts,0))+D1");
+    assert_eq!((t.num("D1"), t.num("D2"), t.num("D3")), (20.0, 1.5, 23.0));
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 0, "no formula reads Z99");
+    t.set("A1", "3");
+    assert_eq!((t.num("D1"), t.num("D3")), (30.0, 33.0));
+    assert_eq!(t.calc.last_recalc_cells, 2, "D1 and D3, which reads it; not D2");
+    t.set("B2", "20");
+    assert_eq!((t.num("D2"), t.num("D3")), (6.0, 33.0));
+    assert_eq!(t.calc.last_recalc_cells, 2, "D2 and D3");
+}
+
+#[test]
+fn names_through_names_sheets_and_scopes_are_followed() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(4.0));
+    // Inner → a cell on Data; Outer → Inner; Local → Data's own A1 (its unqualified reference is
+    // on its scope sheet), used from Sheet1 as `Data!Local`.
+    define(&mut t, "Inner", None, "Data!$A$1", false);
+    define(&mut t, "Outer", None, "Inner*2", false);
+    define(&mut t, "Local", Some(1), "$A$1", false);
+    t.calc.rebuild(&t.wb);
+    t.set("A1", "=Outer+1");
+    t.set("A2", "=Data!Local*3");
+    assert_eq!((t.num("A1"), t.num("A2")), (9.0, 12.0));
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 0);
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(10.0));
+    t.calc.cells_changed(&mut t.wb, &[(1, c("A1"))]);
+    assert_eq!((t.num("A1"), t.num("A2")), (21.0, 30.0));
+}
+
+#[test]
+fn names_that_can_move_stay_dynamic() {
+    // Each formula is recalculated after any edit, as every formula using a name was before.
+    let cases = [
+        ("Rel", "Sheet1!B1", false, "=Rel"),               // relative: moves with the cell using it
+        ("Off", "OFFSET(Sheet1!$B$1,0,0)", false, "=Off"), // dynamic definition
+        ("Hid", "Sheet1!$B$1", true, "=Hid"),              // hidden: the workbook's own data
+        ("Loop", "Loop+1", false, "=Loop"),                // defined through itself
+    ];
+    for (name, formula, hidden, input) in cases {
+        let mut t = T::new();
+        define(&mut t, name, None, formula, hidden);
+        t.set("A5", input);
+        assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 1, "{name} = {formula}");
+    }
+    // A LET parameter isn't a defined name.
+    let mut t = T::new();
+    t.set("A5", "=LET(x,2,x*3)");
+    assert_eq!(t.num("A5"), 6.0);
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 1);
+}
+
+#[test]
+fn a_redefined_name_is_followed_after_a_rebuild() {
+    // Defining or editing a name is a structural edit: the graph is rebuilt and every formula
+    // recalculated, then the formula reads the name's new cells only.
+    let mut t = T::new();
+    define(&mut t, "Rate", None, "Sheet1!$A$1", false);
+    t.set("A1", "2");
+    t.set("A2", "5");
+    t.set("D1", "=Rate*10");
+    assert_eq!(t.num("D1"), 20.0);
+    t.wb.names[0].formula = "Sheet1!$A$2".into();
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("D1"), 50.0);
+    t.set("A1", "7");
+    assert_eq!((t.num("D1"), t.calc.last_recalc_cells), (50.0, 0));
+    t.set("A2", "6");
+    assert_eq!(t.num("D1"), 60.0);
 }

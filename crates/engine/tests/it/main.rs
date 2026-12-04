@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: defined names with fixed references are static precedents. See MODIFICATIONS.md.
 //! The crate's integration tests, one module per file, built as one test binary.
 
 mod autofit_filter_buttons;
@@ -28,6 +29,7 @@ mod row_autofit;
 mod sheet_copy_spill;
 mod sheet_name_quoting;
 mod sparse_clear_invalidation;
+mod static_names;
 mod stored_list_shape;
 mod structural_edit_rewrite;
 mod table_resize_overlap;
