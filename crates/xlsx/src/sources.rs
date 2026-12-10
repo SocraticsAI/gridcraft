@@ -216,7 +216,7 @@ mod tests {
             let mut f = z.by_index(i).unwrap();
             let mut s = String::new();
             if f.read_to_string(&mut s).is_ok() && s.contains("<sources xmlns=\"urn:socratics:sources:2\"") {
-                out.push(f.name().to_string());
+                out.push(f.name().unwrap().to_string());
             }
         }
         out
@@ -429,7 +429,7 @@ mod tests {
         .unwrap();
         assert!(sources_parts(&without).is_empty());
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(&without)).unwrap();
-        assert!((0..z.len()).all(|i| !z.by_index(i).unwrap().name().starts_with("customXml/")), "no custom XML part at all");
+        assert!((0..z.len()).all(|i| !z.by_index(i).unwrap().name().unwrap().starts_with("customXml/")), "no custom XML part at all");
         let (back, _) = read_xlsx(&without).unwrap();
         assert!(back.sheets[0].sources.is_empty());
         assert_eq!(back.sheets[0].value(CellRef::new(1, 1)), gridcraft_core::Value::Number(5.0), "the values are saved");
