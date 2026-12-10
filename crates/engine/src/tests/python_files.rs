@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Python cells in files: native JSON, and xlsx as `_xlfn._xlws.PY(index,0|1)` with the code in
 //! the Python part ([MS-XLSX] 2.1.23, 2.3.10) and cached values. Nothing here runs Python: results
 //! are cached ones, as a file would hold them.

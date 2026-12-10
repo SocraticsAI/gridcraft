@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: cell source links; zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Pass-through of unmodelled package content (custom XML, external links, connections, query
 //! tables, printer settings, form controls, OLE objects). Packages are built in code.
 

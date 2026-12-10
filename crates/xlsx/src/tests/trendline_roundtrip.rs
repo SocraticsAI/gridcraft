@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Chart trendlines (`<c:trendline>`) round-trip through XLSX in every chart group that has them.
 
 use std::io::Read;

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! A picture used on several sheets is written as one media part that every drawing points to.
 
 use std::io::Read;

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: an entity match that compiles with zip 9 in the build. See MODIFICATIONS.md.
 //! Data-only OpenDocument Spreadsheet import. Formula caches become constants; styles and
 //! other ODF features are deliberately not translated. All fixtures are authored in Rust.
 //! Format reference: ODF 1.3, part 3, sections 6.1 and 9.1:

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Equations in xlsx: Office Math with a plain-text fallback, the LaTeX source in `descr`, and
 //! Office Math alone (as other writers save it) read back into LaTeX.
 

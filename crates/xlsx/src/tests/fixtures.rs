@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Hand-written packages exercising specific reader paths.
 
 use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value};

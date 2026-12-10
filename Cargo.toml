@@ -1,3 +1,4 @@
+# Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]

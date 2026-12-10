@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! #1608: a note's box keeps the place and size the file gave it through open and save.
 
 use std::io::Read;

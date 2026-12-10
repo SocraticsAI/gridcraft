@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Hostile and broken input: must return an error or warnings, never panic.
 
 use std::io::Write;

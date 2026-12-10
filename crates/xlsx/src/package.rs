@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, whose entry names may not decode. See MODIFICATIONS.md.
 //! OPC package access: reading zip parts with decompression limits, relationships and part-name
 //! resolution; writing a zip package deterministically.
 

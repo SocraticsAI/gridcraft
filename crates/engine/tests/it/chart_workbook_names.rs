@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Chart series that point at workbook-scoped defined names. Excel writes these as `[0]!Name`
 //! in `<c:f>`; they used to read back verbatim and evaluate to `#NAME?`, so a chart
 //! driven by dynamic (OFFSET) names opened blank with a single `#NAME?` category.

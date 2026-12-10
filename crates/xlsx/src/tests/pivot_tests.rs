@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! PivotTables: write → read round trips, package structure, hostile pivot parts.
 
 use std::collections::{HashMap, HashSet};

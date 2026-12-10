@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! Form controls: buttons, sliders and spin buttons (insert, format, assign, setValue, press).
 
 use gridcraft_core::Value;

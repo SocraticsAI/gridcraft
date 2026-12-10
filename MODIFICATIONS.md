@@ -102,6 +102,17 @@ carries a notice on its first line.
    field on `Chrome`, so a struct literal built without `..Chrome::default()` needs it. Files: `crates/ui-egui`
    (`src/{formula_bar,services}.rs`, the new `tests/formula_bar_selection.rs`). Not proposed upstream.
 
+6. **zip 9** (2026). GridCraft v0.19.1 reads and writes packages with the `zip` crate 3.0.0, whose security
+   advisories are fixed only in zip 9 (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545 and -0548). Upstream moved to
+   zip 9.8.2 after v0.19.1. The fork backports those two commits (storytold/gridcraft `dec0e1a6` and `5e2bca0a`)
+   and adapts its older xlsx code to zip 9's API. An entry whose name doesn't decode is not indexed (no part can be
+   looked up by it), and `oversized_part` skips it; the size limits are still enforced on every read. The ODS
+   reader's entity match compares bytes directly, since zip 9's `typed-path` dependency makes `as_ref` ambiguous
+   there. Files: `Cargo.toml`, `Cargo.lock`, `apps/gridcraft-cli` (`src/check/{package,tests}.rs`), `crates/engine`
+   (`src/tests/{controls,python_files}.rs`, `tests/it/chart_workbook_names.rs`) and `crates/xlsx`
+   (`src/{ods,package,sources}.rs`, `src/tests/{equation_tests,fixtures,malformed,note_box,passthrough_tests,pivot_tests,roundtrip,shared_media,trendline_roundtrip,zip_order}.rs`).
+   Upstream already: drop at the next rebase.
+
 Two earlier changes are upstream now. The host chrome switch was merged as
 [storytold/gridcraft#1877](https://github.com/storytold/gridcraft/pull/1877) and is in GridCraft from v0.10.0. The
 fix that kept streamed rows out of the XML element limit (a worksheet of more than about 500,000 cells read as

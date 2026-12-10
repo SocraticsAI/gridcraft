@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 //! libmagic (PHP `finfo`, `file`) detects an OOXML package from the first zip entries (#1090).
 
 use gridcraft_model::Workbook;

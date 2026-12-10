@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: zip 9, backported from upstream. See MODIFICATIONS.md.
 #![allow(clippy::unwrap_used)]
 use std::io::Write as _;
 use std::sync::Arc;
