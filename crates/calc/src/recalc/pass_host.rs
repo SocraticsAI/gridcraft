@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria and lookup blocks (`Host::criteria_index`, `Host::lookup_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, Workbook, stack_position};
 use crate::spill_index::{Cover, SpillIndex};
@@ -13,6 +14,23 @@ const MAX_NESTED: usize = 64;
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
+
+/// Cells in a block from which the formulas of a pass reading it share one array of its values
+/// (`Host::range_array`): `SUMIFS(TB_Val,TB_Key,…)` in two thousand cells, or `MATCH($A2,Map_Key,0)`
+/// down 11,000 rows, reads each block once. A block is kept from its second read, so one read by a
+/// single formula (`SUMPRODUCT` of its own row) is never held. Smaller blocks (`SUM(E5:J5)`) are
+/// cheaper to read again than to look up.
+const SHARED_READ_CELLS: u64 = 64;
+
+/// Cells in a block from which criteria functions reading it get an index of it
+/// (`Host::criteria_index`); a smaller block is quicker to scan.
+const INDEXED_CELLS: u64 = 1024;
+
+/// An index kept for a pass, with the array it was built from (`None`: the array can't be indexed).
+type HeldIndex<I> = (std::sync::Arc<Array>, Option<std::sync::Arc<I>>);
+
+/// An index of several blocks kept for a pass, with the arrays it was built from.
+type HeldMultiIndex = (Vec<std::sync::Arc<Array>>, Option<std::sync::Arc<gridcraft_functions::MultiCriteriaIndex>>);
 
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
@@ -85,6 +103,41 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
+    /// Arrays of large blocks read in this pass (`Host::range_array`), each with the value of
+    /// `spill_writes` when it was read. Formulas' results don't change during a pass (iterative
+    /// calculation, where they do, shares nothing), and constants never do; only a spill laid out
+    /// later in the pass changes what a block reads, so an array read before it is not used.
+    shared_reads: HashMap<(usize, RangeRef), (u64, std::sync::Arc<Array>)>,
+    /// Times `spills` changed in this pass.
+    spill_writes: u64,
+    /// Defined names looked up in this pass, by the sheet they were looked up from and the name as
+    /// written: the workbook doesn't change during a pass, so each is found and parsed once.
+    names: HashMap<usize, HashMap<String, Option<crate::eval::NameDef>>>,
+    /// Times each block of `SHARED_READ_CELLS` or more was read before it was kept.
+    block_reads: HashMap<(usize, RangeRef), u32>,
+    /// Indexes of criteria blocks (`Host::criteria_index`) by array address, each with the array
+    /// it was built from: held here, that array keeps its address for the rest of the pass, so an
+    /// address found here is that array (`Arc::ptr_eq` checks). `None`: the block can't be indexed.
+    pub(super) criteria_indexes: HashMap<usize, HeldIndex<gridcraft_functions::CriteriaIndex>>,
+    /// Times criteria functions asked for an index of an array not indexed yet, by address. An
+    /// array is indexed at its second ask: one read by a single formula is cheaper to scan.
+    criteria_asks: HashMap<usize, u32>,
+    /// Indexes of lookup vectors (`Host::lookup_index`) by array address and axis, each with the
+    /// array it was built from, as `criteria_indexes` keeps them.
+    pub(super) lookup_indexes: HashMap<(usize, gridcraft_functions::LookupAxis), HeldIndex<gridcraft_functions::LookupIndex>>,
+    /// Indexes of several criteria blocks together (`Host::multi_criteria_index`) by the arrays'
+    /// addresses in order, each with the arrays they were built from.
+    pub(super) multi_indexes: HashMap<Vec<usize>, HeldMultiIndex>,
+    /// Times `*IFS` functions asked for an index of blocks not built yet, by addresses.
+    multi_asks: HashMap<Vec<usize>, u32>,
+    /// Times exact lookups asked for an index not built yet, by address and axis.
+    lookup_asks: HashMap<(usize, gridcraft_functions::LookupAxis), u32>,
+    /// The block each array in `shared_reads` was read from, by address: only those arrays, which
+    /// many formulas get, are indexed.
+    shared_addresses: HashMap<usize, (usize, RangeRef)>,
+    /// Reads `shared_reads` answered (tests check that formulas reading one block share it).
+    #[cfg(test)]
+    pub(super) shared_hits: usize,
 }
 
 impl<'a> PassHost<'a> {
@@ -123,6 +176,19 @@ impl<'a> PassHost<'a> {
             out_of_stack: false,
             sums: HashMap::default(),
             python: HashMap::default(),
+            shared_reads: HashMap::default(),
+            spill_writes: 0,
+            block_reads: HashMap::default(),
+            names: HashMap::default(),
+            criteria_indexes: HashMap::default(),
+            criteria_asks: HashMap::default(),
+            shared_addresses: HashMap::default(),
+            lookup_indexes: HashMap::default(),
+            lookup_asks: HashMap::default(),
+            multi_indexes: HashMap::default(),
+            multi_asks: HashMap::default(),
+            #[cfg(test)]
+            shared_hits: 0,
         }
     }
 
@@ -227,6 +293,14 @@ fn stored_spill_in<'s>(sheet: &'s gridcraft_model::Sheet, range: RangeRef, f: &m
 }
 
 impl PassHost<'_> {
+    /// Whether `values` is the array `shared_reads` holds for its block, which every formula
+    /// reading the block gets.
+    fn is_shared(&self, values: &std::sync::Arc<Array>) -> bool {
+        let address = std::sync::Arc::as_ptr(values) as usize;
+        let shared = self.shared_addresses.get(&address).and_then(|key| self.shared_reads.get(key));
+        shared.is_some_and(|(_, a)| std::sync::Arc::ptr_eq(a, values))
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -400,6 +474,7 @@ impl PassHost<'_> {
                 // returns a scalar never reaches this arm, so it does not become an anchor.
                 self.spill_index.insert(k, a.rows, a.cols);
                 self.spills.insert(k, a.clone());
+                self.spill_writes += 1;
                 a.data.first().cloned().unwrap_or_default()
             }
             Value::Empty => Value::Number(0.0),
@@ -413,6 +488,7 @@ impl PassHost<'_> {
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
+                self.spill_writes += 1;
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
@@ -435,6 +511,7 @@ impl PassHost<'_> {
                 if sane {
                     self.spill_index.insert(k, a.rows, a.cols);
                     self.spills.insert(k, a.clone());
+                    self.spill_writes += 1;
                     a.data.first().cloned().unwrap_or_default()
                 } else {
                     Value::Error(CellError::Spill)
@@ -445,6 +522,7 @@ impl PassHost<'_> {
         let v = match self.spills.get(&k) {
             Some(a) if spill_blocked(self, k, a) => {
                 self.spills.remove(&k);
+                self.spill_writes += 1;
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
@@ -496,6 +574,7 @@ impl PassHost<'_> {
             for a in gone {
                 self.spills.remove(&a);
                 self.spill_index.remove(a);
+                self.spill_writes += 1;
             }
             for k in &again {
                 self.calculate(*k);
@@ -673,6 +752,143 @@ impl Host for PassHost<'_> {
             }
         }
         out
+    }
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Value {
+        // Unwinding to `calculate`: whatever this evaluation reads is thrown away.
+        if self.suspend.is_some() {
+            return Value::Error(CellError::Calc);
+        }
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let read = |host: &mut Self| {
+            let data = host.range_values(sheet, range);
+            Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        };
+        if self.iterate || u64::from(range.height()) * u64::from(range.width()) < SHARED_READ_CELLS {
+            return read(self);
+        }
+        if let Some((at, a)) = self.shared_reads.get(&(sheet, range))
+            && *at == self.spill_writes
+        {
+            #[cfg(test)]
+            {
+                self.shared_hits += 1;
+            }
+            return Value::Array(a.clone());
+        }
+        // The first read of a block isn't kept: most blocks are read by one formula.
+        let reads = self.block_reads.entry((sheet, range)).or_insert(0);
+        *reads = reads.saturating_add(1);
+        if *reads < 2 {
+            return read(self);
+        }
+        // Kept only when the read is the block's final values: no formula in it was abandoned
+        // for a deeper one, ran out of stack, or read a formula in progress (a circular
+        // reference), and no spill was laid out while it was read.
+        let (cycles, spill_writes) = (self.cycles.len(), self.spill_writes);
+        let earlier_cycle = std::mem::replace(&mut self.cycle, false);
+        let clean_before = self.suspend.is_none() && !self.out_of_stack;
+        let value = read(self);
+        let clean = clean_before
+            && self.suspend.is_none()
+            && !self.out_of_stack
+            && !self.cycle
+            && self.cycles.len() == cycles
+            && self.spill_writes == spill_writes;
+        self.cycle |= earlier_cycle;
+        if clean && let Value::Array(a) = &value {
+            self.shared_addresses.insert(std::sync::Arc::as_ptr(a) as usize, (sheet, range));
+            self.shared_reads.insert((sheet, range), (spill_writes, a.clone()));
+        }
+        value
+    }
+    fn defined_name(&mut self, bare: &str, scope_sheet: usize) -> Option<crate::eval::NameDef> {
+        if let Some(def) = self.names.get(&scope_sheet).and_then(|m| m.get(bare)) {
+            return def.clone();
+        }
+        let def = self.wb.name(bare, scope_sheet).map(crate::eval::NameDef::of);
+        self.names.entry(scope_sheet).or_default().insert(bare.to_string(), def.clone());
+        def
+    }
+    fn criteria_index(&mut self, values: &std::sync::Arc<Array>) -> Option<std::sync::Arc<gridcraft_functions::CriteriaIndex>> {
+        // Iterative calculation's blocks change from one iteration to the next; small blocks are
+        // cheaper to scan.
+        if self.iterate || (values.data.len() as u64) < INDEXED_CELLS {
+            return None;
+        }
+        let address = std::sync::Arc::as_ptr(values) as usize;
+        if let Some((held, index)) = self.criteria_indexes.get(&address)
+            && std::sync::Arc::ptr_eq(held, values)
+        {
+            return index.clone();
+        }
+        // Only a shared block's array, which every formula reading the block gets.
+        if !self.is_shared(values) {
+            return None;
+        }
+        let asks = self.criteria_asks.entry(address).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let index = gridcraft_functions::CriteriaIndex::build(values).map(std::sync::Arc::new);
+        self.criteria_indexes.insert(address, (values.clone(), index.clone()));
+        index
+    }
+    fn multi_criteria_index(&mut self, blocks: &[std::sync::Arc<Array>]) -> Option<std::sync::Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        // As `criteria_index`: not while iterating, nor for small blocks, and only blocks shared
+        // among formulas.
+        if self.iterate || blocks.iter().any(|b| (b.data.len() as u64) < INDEXED_CELLS) {
+            return None;
+        }
+        let key: Vec<usize> = blocks.iter().map(|b| std::sync::Arc::as_ptr(b) as usize).collect();
+        if let Some((held, index)) = self.multi_indexes.get(&key)
+            && held.iter().zip(blocks).all(|(h, b)| std::sync::Arc::ptr_eq(h, b))
+        {
+            return index.clone();
+        }
+        if !blocks.iter().all(|b| self.is_shared(b)) {
+            return None;
+        }
+        let asks = self.multi_asks.entry(key.clone()).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let refs: Vec<&Array> = blocks.iter().map(|b| b.as_ref()).collect();
+        let index = gridcraft_functions::MultiCriteriaIndex::build(&refs).map(std::sync::Arc::new);
+        self.multi_indexes.insert(key, (blocks.to_vec(), index.clone()));
+        index
+    }
+    fn lookup_index(
+        &mut self,
+        values: &std::sync::Arc<Array>,
+        axis: gridcraft_functions::LookupAxis,
+    ) -> Option<std::sync::Arc<gridcraft_functions::LookupIndex>> {
+        let len = match axis {
+            gridcraft_functions::LookupAxis::FirstColumn => values.rows,
+            gridcraft_functions::LookupAxis::FirstRow => values.cols,
+        };
+        // As `criteria_index`: not while iterating, nor for a short vector.
+        if self.iterate || (len as u64) < SHARED_READ_CELLS {
+            return None;
+        }
+        let key = (std::sync::Arc::as_ptr(values) as usize, axis);
+        if let Some((held, index)) = self.lookup_indexes.get(&key)
+            && std::sync::Arc::ptr_eq(held, values)
+        {
+            return index.clone();
+        }
+        if !self.is_shared(values) {
+            return None;
+        }
+        let asks = self.lookup_asks.entry(key).or_insert(0);
+        *asks += 1;
+        if *asks < 2 {
+            return None;
+        }
+        let index = gridcraft_functions::LookupIndex::build(values, axis).map(std::sync::Arc::new);
+        self.lookup_indexes.insert(key, (values.clone(), index.clone()));
+        index
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
         let wb = self.wb;

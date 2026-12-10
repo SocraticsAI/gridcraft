@@ -1,9 +1,11 @@
+// Modified by Socratics, 2026: text criteria read their pattern once, and match without copying; `CriteriaIndex`, `MultiCriteriaIndex`. See MODIFICATIONS.md.
 //! Excel criteria (COUNTIF, SUMIFS, DCOUNT…) and wildcard matching.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use gridcraft_core::parse::parse_number_text;
-use gridcraft_core::{CellError, Value, compare_numbers, compare_text};
+use gridcraft_core::{Array, CellError, Value, compare_numbers, compare_text};
 
 /// Longest text criterion COUNTIF and its relatives accept, in UTF-16 code units as Excel
 /// counts them (😀 is two units); a longer one is `#VALUE!`.
@@ -24,8 +26,8 @@ enum Operand {
     Number(f64),
     Bool(bool),
     Error(CellError),
-    /// Text (lower-cased chars kept for wildcard matching).
-    Text(String),
+    /// Text, with its wildcard pattern read once (see [`TextPattern`]).
+    Text(TextPattern),
     /// A criterion cut to its first 255 UTF-16 units in the middle of a surrogate pair: the
     /// complete characters before the cut, followed (in Excel) by a lone high surrogate.
     ///
@@ -39,6 +41,262 @@ enum Operand {
     Blank,
 }
 
+/// A text criterion's operand as typed, and its wildcard pattern tokenized and lower-cased once, so
+/// that matching a criteria range (SUMIFS over thousands of rows) doesn't read the pattern again
+/// for each cell.
+#[derive(Clone, Debug)]
+struct TextPattern {
+    /// The operand as typed, for the `<`, `<=`, `>` and `>=` comparisons.
+    text: String,
+    toks: Vec<Tok>,
+    /// The pattern has a `*` or `?` that isn't escaped.
+    wild: bool,
+}
+
+impl TextPattern {
+    fn new(text: &str) -> TextPattern {
+        let toks = tokenize(text);
+        let wild = toks.iter().any(|t| !matches!(t, Tok::Char(_)));
+        TextPattern { text: text.to_string(), toks, wild }
+    }
+
+    /// Whether `text` matches the whole pattern, case-insensitively: `wildcard_match(self.text,
+    /// text)`. Without a wildcard, the lower-cased text is compared with the pattern's chars one
+    /// by one, without copying it.
+    fn matches_whole(&self, text: &str) -> bool {
+        if self.wild {
+            let mut budget = MAX_STEPS;
+            return match_from(&self.toks, &lower_chars(text), true, &mut budget).is_some();
+        }
+        let mut toks = self.toks.iter();
+        text.chars().map(lower_char).all(|c| matches!(toks.next(), Some(Tok::Char(p)) if *p == c)) && toks.next().is_none()
+    }
+}
+
+/// What an equality criterion compares a cell by: a number to 15 significant digits (see
+/// [`number_key`]), or text lower-cased character by character as [`TextPattern`] matches it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum IndexKey {
+    Number(u64),
+    Text(String),
+}
+
+/// `=` compares numbers as `compare_numbers` does: equal when they round to the same 15
+/// significant digits (it shortcuts numbers that can't, and `a == b`, which round alike too). The
+/// key is that rounding, with -0 as 0. `None` for NaN, which `compare_numbers` finds equal to
+/// everything: such a criterion or block is matched cell by cell.
+fn number_key(x: f64) -> Option<IndexKey> {
+    if x.is_nan() {
+        return None;
+    }
+    // A whole number under 10^15 has at most 15 digits: rounding keeps it (the common case of
+    // dates, periods and account numbers, without the text round trip).
+    let r = if !x.is_finite() || x == 0.0 || (x.fract() == 0.0 && x.abs() < 1e15) { x } else { format!("{x:.14e}").parse().unwrap_or(x) };
+    Some(IndexKey::Number((r + 0.0).to_bits()))
+}
+
+/// A block's cells (row-major positions, ascending) filed by what an equality criterion compares:
+/// each number under its [`number_key`], each text under its lower-cased characters and, when it
+/// reads as a number, under that number too (`=5` accepts the text "5"). The criteria functions
+/// look up `=` criteria here instead of testing every cell, when the host keeps an index of a block
+/// many of them read ([`crate::Ctx::criteria_index`]).
+#[derive(Debug, Default)]
+pub struct CriteriaIndex {
+    buckets: HashMap<IndexKey, Vec<u32>>,
+}
+
+impl CriteriaIndex {
+    /// Files every cell of `values`; `None` when it holds a NaN (see [`number_key`]) or more cells
+    /// than a position holds.
+    pub fn build(values: &Array) -> Option<CriteriaIndex> {
+        // Keys are worked out once per distinct text, as `MultiCriteriaIndex::build` does.
+        let mut slots: HashMap<IndexKey, usize> = HashMap::new();
+        let mut positions: Vec<Vec<u32>> = Vec::new();
+        let mut texts: HashMap<&str, [Option<usize>; 2]> = HashMap::new();
+        let mut slot = |key: IndexKey, positions: &mut Vec<Vec<u32>>| {
+            *slots.entry(key).or_insert_with(|| {
+                positions.push(Vec::new());
+                positions.len() - 1
+            })
+        };
+        for (i, v) in values.data.iter().enumerate() {
+            let i = u32::try_from(i).ok()?;
+            let found = match v {
+                Value::Text(t) => texts.get(&**t).copied(),
+                _ => None,
+            };
+            let ids = match found {
+                Some(ids) => ids,
+                None => {
+                    let [a, b] = cell_keys(v)?;
+                    let ids = [a.map(|k| slot(k, &mut positions)), b.map(|k| slot(k, &mut positions))];
+                    if let Value::Text(t) = v {
+                        texts.insert(t, ids);
+                    }
+                    ids
+                }
+            };
+            for id in ids.into_iter().flatten() {
+                if let Some(list) = positions.get_mut(id) {
+                    list.push(i);
+                }
+            }
+        }
+        let buckets = slots.into_iter().filter_map(|(k, id)| Some((k, std::mem::take(positions.get_mut(id)?)))).collect();
+        Some(CriteriaIndex { buckets })
+    }
+
+    /// The positions `c` accepts, ascending; `None` when `c` isn't an equality the index answers.
+    pub(crate) fn positions(&self, c: &Criterion) -> Option<&[u32]> {
+        Some(self.buckets.get(c.key()?).map_or(&[][..], Vec::as_slice))
+    }
+}
+
+/// The keys an index files a cell under (see [`CriteriaIndex`]): a number's, a text's and, when
+/// the text reads as a number, that number's. `None` when the cell is NaN, which every number
+/// criterion would accept.
+fn cell_keys(v: &Value) -> Option<[Option<IndexKey>; 2]> {
+    // A cell holding an array is matched by its first element (`Criterion::matches`).
+    let v: &Value = match v {
+        Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+        other => other,
+    };
+    Some(match v {
+        Value::Number(n) => [Some(number_key(*n)?), None],
+        Value::Text(t) => {
+            // Text reads as a number (or date or time) only with an ASCII digit in it: skip
+            // trying the rest, as most criteria columns hold names and codes.
+            let number = match t.bytes().any(|b| b.is_ascii_digit()).then(|| parse_number_text(t)).flatten() {
+                Some(n) => Some(number_key(n)?),
+                None => None,
+            };
+            [Some(IndexKey::Text(t.chars().map(lower_char).collect())), number]
+        }
+        _ => [None, None],
+    })
+}
+
+/// The cells of several blocks of one shape (row-major positions, ascending) filed by the keys of
+/// their cells at each position together ([`cell_keys`]): the positions where every block's cell
+/// equals its own criterion, found with one lookup. SUMIFS and the other `*IFS` functions whose
+/// criteria are all `=` with a number or plain text use it when the host keeps one for their
+/// criteria blocks ([`crate::Ctx::multi_criteria_index`]), instead of testing the cells one index
+/// gives against the other criteria.
+#[derive(Debug, Default)]
+pub struct MultiCriteriaIndex {
+    /// Each key met, numbered.
+    ids: HashMap<IndexKey, u32>,
+    /// Positions by the numbers of their cells' keys, one per block ([`MULTI_BLOCKS`] at most,
+    /// the rest [`NO_KEY`]).
+    buckets: HashMap<[u32; MULTI_BLOCKS], Vec<u32>>,
+}
+
+/// Blocks a [`MultiCriteriaIndex`] files together; `*IFS` functions with more criteria pairs use
+/// the index of each block instead.
+const MULTI_BLOCKS: usize = 4;
+
+/// The number of a block a [`MultiCriteriaIndex`] doesn't have.
+const NO_KEY: u32 = u32::MAX;
+
+impl MultiCriteriaIndex {
+    /// Files every position of `blocks`; `None` when there are more than [`MULTI_BLOCKS`], they
+    /// differ in size, hold a NaN, or have more cells than a position holds.
+    pub fn build(blocks: &[&Array]) -> Option<MultiCriteriaIndex> {
+        if blocks.len() > MULTI_BLOCKS {
+            return None;
+        }
+        let len = blocks.first()?.data.len();
+        if blocks.iter().any(|b| b.data.len() != len) {
+            return None;
+        }
+        let mut index = MultiCriteriaIndex::default();
+        let mut keys: Vec<[u32; 2]> = Vec::with_capacity(blocks.len());
+        // The numbers of each text met: criteria columns repeat a few names and codes many times.
+        let mut texts: HashMap<&str, Option<[u32; 2]>> = HashMap::new();
+        'cells: for i in 0..len {
+            keys.clear();
+            for b in blocks {
+                let v = b.data.get(i)?;
+                let text = match v {
+                    Value::Text(t) => Some(&**t),
+                    _ => None,
+                };
+                let ids = match text.and_then(|t| texts.get(t)) {
+                    Some(ids) => *ids,
+                    None => {
+                        let [first, second] = cell_keys(v)?;
+                        let ids = match first {
+                            Some(first) => Some([index.id(first)?, second.map_or(Some(NO_KEY), |k| index.id(k))?]),
+                            None => None,
+                        };
+                        if let Some(t) = text {
+                            texts.insert(t, ids);
+                        }
+                        ids
+                    }
+                };
+                // A cell no `=` with a number or text accepts.
+                let Some(ids) = ids else { continue 'cells };
+                keys.push(ids);
+            }
+            let i = u32::try_from(i).ok()?;
+            // Every combination of each cell's keys (a numeric text has two).
+            let mut combos: Vec<[u32; MULTI_BLOCKS]> = vec![[NO_KEY; MULTI_BLOCKS]];
+            for (j, k) in keys.iter().enumerate() {
+                if k[1] != NO_KEY {
+                    let doubled: Vec<[u32; MULTI_BLOCKS]> = combos
+                        .iter()
+                        .map(|c| {
+                            let mut c = *c;
+                            c[j] = k[1];
+                            c
+                        })
+                        .collect();
+                    for c in &mut combos {
+                        c[j] = k[0];
+                    }
+                    combos.extend(doubled);
+                } else {
+                    for c in &mut combos {
+                        c[j] = k[0];
+                    }
+                }
+            }
+            for c in combos {
+                index.buckets.entry(c).or_default().push(i);
+            }
+        }
+        Some(index)
+    }
+
+    /// The number of `key`, numbering it if it is new; `None` past `u32` numbers.
+    fn id(&mut self, key: IndexKey) -> Option<u32> {
+        let next = u32::try_from(self.ids.len()).ok().filter(|n| *n != NO_KEY)?;
+        Some(*self.ids.entry(key).or_insert(next))
+    }
+
+    /// The positions where each block's cell meets its criterion of `criteria` (one per block, in
+    /// order), ascending; `None` when one isn't an equality the index answers.
+    pub(crate) fn positions<'c>(&self, criteria: impl Iterator<Item = &'c Criterion>) -> Option<&[u32]> {
+        let mut key = [NO_KEY; MULTI_BLOCKS];
+        // Every criterion must be one the index answers before any key is looked up.
+        let mut missing = false;
+        for (j, c) in criteria.enumerate() {
+            let k = c.key()?;
+            let slot = key.get_mut(j)?;
+            match self.ids.get(k) {
+                Some(id) => *slot = *id,
+                // No cell holds it.
+                None => missing = true,
+            }
+        }
+        if missing {
+            return Some(&[]);
+        }
+        Some(self.buckets.get(&key).map_or(&[][..], Vec::as_slice))
+    }
+}
+
 /// A parsed criterion.
 #[derive(Clone, Debug)]
 pub(crate) struct Criterion {
@@ -46,16 +304,18 @@ pub(crate) struct Criterion {
     operand: Operand,
     /// The criterion was a bare `""` (or empty cell text): matches blanks and empty strings.
     bare_empty: bool,
+    /// [`Criterion::index_key`], worked out at its first use.
+    key: std::cell::OnceCell<Option<IndexKey>>,
 }
 
 impl Criterion {
     /// Parses a criterion value the way COUNTIF does.
     pub(crate) fn parse(v: &Value) -> Criterion {
         match v {
-            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false },
-            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false },
-            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false },
-            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false },
+            Value::Number(n) => Criterion { op: Op::Eq, operand: Operand::Number(*n), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Bool(b) => Criterion { op: Op::Eq, operand: Operand::Bool(*b), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Error(e) => Criterion { op: Op::Eq, operand: Operand::Error(*e), bare_empty: false, key: std::cell::OnceCell::new() },
+            Value::Empty => Criterion { op: Op::Eq, operand: Operand::Number(0.0), bare_empty: false, key: std::cell::OnceCell::new() },
             Value::Array(a) => Criterion::parse(a.data.first().unwrap_or(&Value::Empty)),
             Value::Text(t) => Criterion::parse_text(t),
         }
@@ -76,6 +336,39 @@ impl Criterion {
         }
     }
 
+    /// [`Criterion::parse_arg`] (or with `truncated`, [`Criterion::parse_arg_truncated`]) shared:
+    /// a text criterion of up to 255 bytes, which both parse alike, is parsed once per thread and
+    /// handed out again, as the same SUMIFS criteria are given to thousands of cells (reading text
+    /// as a number or date and tokenizing its pattern cost more than the lookup that follows).
+    pub(crate) fn parse_arg_shared(v: &Value, truncated: bool) -> Result<std::rc::Rc<Criterion>, CellError> {
+        /// Criteria kept per thread before the store starts over.
+        const KEPT: usize = 4096;
+        thread_local! {
+            static PARSED: std::cell::RefCell<HashMap<Box<str>, std::rc::Rc<Criterion>>> = std::cell::RefCell::new(HashMap::new());
+        }
+        let v = match v {
+            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+            other => other,
+        };
+        if let Value::Text(t) = v
+            && t.len() <= MAX_CRITERION_UTF16_UNITS
+        {
+            return Ok(PARSED.with(|cell| {
+                let mut parsed = cell.borrow_mut();
+                if let Some(c) = parsed.get(&**t) {
+                    return c.clone();
+                }
+                if parsed.len() >= KEPT {
+                    parsed.clear();
+                }
+                let c = std::rc::Rc::new(Criterion::parse_text(t));
+                parsed.insert(Box::from(&**t), c.clone());
+                c
+            }));
+        }
+        Ok(std::rc::Rc::new(if truncated { Criterion::parse_arg_truncated(v) } else { Criterion::parse_arg(v)? }))
+    }
+
     /// Parses a criteria argument of an *IFS function with two or more criteria pairs. Excel
     /// doesn't reject a longer text criterion there: it matches its first 255 UTF-16 code units
     /// (checked on Excel 2016 and Microsoft 365 with COUNTIFS, SUMIFS, AVERAGEIFS, MAXIFS and
@@ -92,7 +385,7 @@ impl Criterion {
                         }
                         // The cut falls between the two halves of `c`.
                         let (op, rest) = split_op(&t[..i]);
-                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false };
+                        return Criterion { op, operand: Operand::CutText(rest.to_string()), bare_empty: false, key: std::cell::OnceCell::new() };
                     }
                     units += c.len_utf16();
                 }
@@ -104,7 +397,7 @@ impl Criterion {
 
     fn parse_text(t: &str) -> Criterion {
         if t.is_empty() {
-            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true };
+            return Criterion { op: Op::Eq, operand: Operand::Blank, bare_empty: true, key: std::cell::OnceCell::new() };
         }
         let (op, rest) = split_op(t);
         let operand = if rest.is_empty() {
@@ -118,9 +411,9 @@ impl Criterion {
         } else if let Some(e) = CellError::parse(rest) {
             Operand::Error(e)
         } else {
-            Operand::Text(rest.to_string())
+            Operand::Text(TextPattern::new(rest))
         };
-        Criterion { op, operand, bare_empty: false }
+        Criterion { op, operand, bare_empty: false, key: std::cell::OnceCell::new() }
     }
 
     fn matches_blank(&self, v: &Value) -> bool {
@@ -150,19 +443,15 @@ impl Criterion {
         }
     }
 
-    fn matches_text(&self, v: &Value, pat: &str) -> bool {
+    fn matches_text(&self, v: &Value, pat: &TextPattern) -> bool {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let cell_text = match v {
-                    Value::Text(t) => Some(t.to_string()),
-                    _ => None,
-                };
-                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
+                let m = matches!(v, Value::Text(t) if pat.matches_whole(t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
-                Value::Text(t) => cmp_op(self.op, compare_text(t, pat)),
+                Value::Text(t) => cmp_op(self.op, compare_text(t, &pat.text)),
                 _ => false,
             },
         }
@@ -177,28 +466,53 @@ impl Criterion {
         }
     }
 
-    /// Whether a cell value satisfies the criterion.
-    pub(crate) fn matches(&self, v: &Value) -> bool {
-        let v = match v {
-            Value::Array(a) => a.data.first().cloned().unwrap_or(Value::Empty),
-            other => other.clone(),
-        };
-        if self.bare_empty {
-            return matches!(&v, Value::Empty) || matches!(&v, Value::Text(t) if t.is_empty());
+    /// What a [`CriteriaIndex`] files the cells this criterion accepts under, when it accepts
+    /// exactly the cells filed there: `=` with a number, or with text that has no wildcard.
+    /// `None` for every other criterion, which is matched cell by cell.
+    fn index_key(&self) -> Option<IndexKey> {
+        if self.op != Op::Eq || self.bare_empty {
+            return None;
         }
         match &self.operand {
-            Operand::Blank => self.matches_blank(&v),
-            Operand::Number(n) => self.matches_number(&v, *n),
-            Operand::Bool(b) => match &v {
+            Operand::Number(n) => number_key(*n),
+            Operand::Text(p) if !p.wild => Some(IndexKey::Text(p.toks.iter().map(|t| if let Tok::Char(c) = t { *c } else { '?' }).collect())),
+            _ => None,
+        }
+    }
+
+    /// Whether a [`CriteriaIndex`] can answer this criterion.
+    pub(crate) fn indexed(&self) -> bool {
+        self.key().is_some()
+    }
+
+    /// [`Criterion::index_key`], worked out once.
+    fn key(&self) -> Option<&IndexKey> {
+        self.key.get_or_init(|| self.index_key()).as_ref()
+    }
+
+    /// Whether a cell value satisfies the criterion.
+    pub(crate) fn matches(&self, v: &Value) -> bool {
+        // Called once per cell of a criteria range: nothing here allocates or copies the value.
+        let v = match v {
+            Value::Array(a) => a.data.first().unwrap_or(&Value::Empty),
+            other => other,
+        };
+        if self.bare_empty {
+            return matches!(v, Value::Empty) || matches!(v, Value::Text(t) if t.is_empty());
+        }
+        match &self.operand {
+            Operand::Blank => self.matches_blank(v),
+            Operand::Number(n) => self.matches_number(v, *n),
+            Operand::Bool(b) => match v {
                 Value::Bool(x) => cmp_op(self.op, x.cmp(b)),
                 _ => self.op == Op::Ne,
             },
-            Operand::Error(e) => match &v {
+            Operand::Error(e) => match v {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat) => self.matches_text(&v, pat),
-            Operand::CutText(kept) => self.matches_cut_text(&v, kept),
+            Operand::Text(pat) => self.matches_text(v, pat),
+            Operand::CutText(kept) => self.matches_cut_text(v, kept),
         }
     }
 }
@@ -386,6 +700,165 @@ mod tests {
 
     fn m(c: &str, v: Value) -> bool {
         Criterion::parse(&Value::from(c)).matches(&v)
+    }
+
+    /// No text without an ASCII digit reads as a number, which `cell_keys` relies on to skip it.
+    #[test]
+    fn text_without_a_digit_never_reads_as_a_number() {
+        let words = [
+            "",
+            " ",
+            "inf",
+            "-inf",
+            "+Infinity",
+            "NaN",
+            "nan",
+            "e",
+            "E",
+            ".",
+            "-.",
+            "$",
+            "%",
+            "$%",
+            "()",
+            "(.)",
+            "Jan",
+            "January",
+            "March",
+            "Mar-",
+            "Sept",
+            "Dec,",
+            "am",
+            "pm",
+            "a",
+            "p",
+            "noon",
+            "TRUE",
+            "FALSE",
+            "Revenue",
+            "ordinary_wages",
+            "Cash & equivalents",
+            "--",
+            "\u{661}\u{662}",
+            "\u{6f1}\u{6f2}",
+            "\u{ff11}",
+            "\u{2160}",
+            "\u{bd}",
+            "\u{b2}",
+            "e+e",
+            "/",
+            "//",
+            "-/-",
+            ":",
+            "::",
+            "a:b",
+            "x/y",
+            "Mar/Apr",
+        ];
+        for w in words {
+            assert_eq!(parse_number_text(w), None, "{w:?}");
+        }
+        // Random strings over every non-digit character the parsers look at.
+        let alphabet: Vec<char> = "abcdefghijklmnopqrstuvwxyzJFMASOND .,:/-+$%()eE'\u{661}\u{ff11}".chars().collect();
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..20_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            let len = (s % 9) as usize;
+            let w: String = (0..len).map(|i| alphabet[((s >> (i * 6)) % alphabet.len() as u64) as usize]).collect();
+            assert_eq!(parse_number_text(&w), None, "{w:?}");
+        }
+    }
+
+    /// Two numbers share a `number_key` exactly when `compare_numbers` finds them equal.
+    #[test]
+    fn number_keys_agree_with_compare_numbers() {
+        let xs = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            202101.0,
+            46387.0,
+            999_999_999_999_999.0,
+            1e15,
+            1e15 + 2.0,
+            1_000_000_000_000_001.0,
+            0.3,
+            0.1 + 0.2,
+            5.0,
+            5.000000000000001,
+            5.00000000000001,
+            123456789.12345678,
+            123456789.12345679,
+            1e-300,
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -46387.5,
+            2.5e-7,
+        ];
+        for a in xs {
+            for b in xs {
+                let equal = compare_numbers(a, b) == Ordering::Equal;
+                assert_eq!(number_key(a) == number_key(b), equal, "{a:e} vs {b:e}");
+            }
+        }
+        assert_eq!(number_key(f64::NAN), None);
+    }
+
+    /// The pattern read once matches exactly as `wildcard_match` reading it for each cell did.
+    #[test]
+    fn a_pattern_read_once_matches_as_wildcard_match_does() {
+        let patterns = [
+            "",
+            "a",
+            "Revenue",
+            "REVENUE",
+            "rev*",
+            "*nue",
+            "r?v*e",
+            "~*",
+            "~?x",
+            "a~",
+            "~~",
+            "*",
+            "?",
+            "\u{130}stanbul",
+            "istanbul",
+            "Stra\u{df}e",
+            "\u{c9}t\u{e9}",
+            "x*y*z",
+        ];
+        let texts = [
+            "",
+            "a",
+            "A",
+            "Revenue",
+            "revenue",
+            "Revenues",
+            "Rev",
+            "*",
+            "?x",
+            "a~",
+            "~",
+            "\u{130}stanbul",
+            "istanbul",
+            "ISTANBUL",
+            "strasse",
+            "Stra\u{df}e",
+            "\u{e9}T\u{c9}",
+            "xyz",
+            "x-y-z",
+            "Cash & equivalents",
+        ];
+        for p in patterns {
+            let pat = TextPattern::new(p);
+            for t in texts {
+                assert_eq!(pat.matches_whole(t), wildcard_match(p, t), "pattern {p:?}, text {t:?}");
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: `compare_text` compares ASCII text byte by byte. See MODIFICATIONS.md.
 //! Cell values and Excel's coercion and comparison rules.
 
 use std::cmp::Ordering;
@@ -353,15 +354,19 @@ pub fn compare_numbers(a: f64, b: f64) -> Ordering {
 /// break a remaining tie, by every character (Unicode lowercase). Only text that is equal at the
 /// last level compares equal.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
-    if !(a.is_ascii() && b.is_ascii()) {
-        let primary = primary_chars(a).cmp(primary_chars(b));
-        if primary != Ordering::Equal {
-            return primary;
-        }
-        let secondary = secondary_weights(a).cmp(secondary_weights(b));
-        if secondary != Ordering::Equal {
-            return secondary;
-        }
+    // ASCII text has no ignorable characters, marks or other digit scripts, and lower-cases one
+    // byte to one byte: the last level alone, compared without decoding characters (this is on the
+    // lookup, sort and `=` hot path).
+    if a.is_ascii() && b.is_ascii() {
+        return a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase()));
+    }
+    let primary = primary_chars(a).cmp(primary_chars(b));
+    if primary != Ordering::Equal {
+        return primary;
+    }
+    let secondary = secondary_weights(a).cmp(secondary_weights(b));
+    if secondary != Ordering::Equal {
+        return secondary;
     }
     lowercase_chars(a).cmp(lowercase_chars(b))
 }
@@ -486,6 +491,49 @@ pub fn sci_text(n: f64, sig: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// ASCII text, compared byte by byte, is ordered as the general three-level comparison orders
+    /// it (`lowercase_chars` alone, as ASCII has nothing for the first two levels to tell apart).
+    #[test]
+    fn ascii_text_compares_as_the_general_order_does() {
+        let words = [
+            "",
+            "a",
+            "A",
+            "b",
+            "B",
+            "ab",
+            "aB",
+            "Ab",
+            "abc",
+            "a b",
+            "a-b",
+            "a_b",
+            "a~",
+            "Z",
+            "z",
+            "[",
+            "`",
+            "{",
+            "0",
+            "9",
+            "10",
+            "1a",
+            " ",
+            "Cash & equivalents",
+            "CASH & EQUIVALENTS",
+            "IS|41000 Agile",
+        ];
+        for a in words {
+            for b in words {
+                let general = primary_chars(a)
+                    .cmp(primary_chars(b))
+                    .then_with(|| secondary_weights(a).cmp(secondary_weights(b)))
+                    .then_with(|| lowercase_chars(a).cmp(lowercase_chars(b)));
+                assert_eq!(compare_text(a, b), general, "{a:?} vs {b:?}");
+            }
+        }
+    }
     use super::*;
 
     #[test]

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once, and indexes criteria blocks. See MODIFICATIONS.md.
 //! Dependency graph and recalculation.
 //!
 //! The graph maps every formula cell to its static precedents (resolved areas). A reverse index
@@ -16,7 +17,7 @@ use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Workbook};
 
-use crate::eval::{Evaluator, Host, precedents, stack_position};
+use crate::eval::{Evaluator, Host, NameAreas, precedents_with, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
 
 /// Changed cells (in one `cells_changed`) from which a sheet's spill areas may be indexed.
@@ -187,13 +188,14 @@ impl Calc {
         self.graph = Graph::default();
         let mut circ = Vec::new();
         self.spill_errors.clear();
+        let mut names = NameAreas::default();
         for (si, sheet) in wb.sheets.iter().enumerate() {
             for (c, cell) in sheet.cells.iter() {
                 if cell.value == Value::Error(CellError::Spill) {
                     self.spill_errors.insert((si, c));
                 }
                 if let Some(f) = &cell.formula
-                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents(wb, si, e))
+                    && let Some((areas, dynamic)) = f.with_expr(|e| precedents_with(wb, si, e, &mut names))
                 {
                     self.graph.insert((si, c), Node { areas, dynamic });
                     if cell.value == Value::Error(CellError::Circ) {
@@ -286,14 +288,18 @@ impl Calc {
     /// Updates the graph for cells whose content changed and recalculates what depends on them.
     pub fn cells_changed(&mut self, wb: &mut Workbook, changed: &[Key]) {
         let mut cleared: Vec<(usize, RangeRef)> = Vec::new();
+        let mut names = NameAreas::default();
         for &k in changed {
             if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.value == Value::Error(CellError::Spill)) {
                 self.spill_errors.insert(k);
             } else {
                 self.spill_errors.remove(&k);
             }
-            let precedent =
-                wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.with_expr(|e| precedents(wb, k.0, e)));
+            let precedent = wb
+                .sheet(k.0)
+                .and_then(|s| s.cell(k.1))
+                .and_then(|c| c.formula.as_ref())
+                .and_then(|f| f.with_expr(|e| precedents_with(wb, k.0, e, &mut names)));
             let py = wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.py.as_ref());
             let python = py.is_some();
             // A Python cell whose result (if any) is not an array spills nothing.
@@ -1138,6 +1144,103 @@ pub(crate) mod tests {
         assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(total + 63.0)));
         assert!(host.cycles.is_empty());
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
+    }
+
+    /// Two hundred SUMIFS over the same 2,000-row columns, the criteria column formulas still to
+    /// be calculated: the columns are read once, the other reads share the arrays, and every
+    /// formula gets the right sum.
+    #[test]
+    fn formulas_reading_one_large_block_share_one_read() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 2_000u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r % 10))));
+            let text = format!("=A{}*2", r + 1);
+            sh.cells.set(CellRef::new(r, 1), Cell::formula(Formula::new(&text)));
+            exprs.insert((0, CellRef::new(r, 1)), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 3))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let text = format!("=SUMIFS(B1:B{rows},A1:A{rows},{})", i % 10);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            // Each digit 0-9 is in A 200 times; B is twice A.
+            assert_eq!(host.results.get(k), Some(&Value::Number((i % 10) as f64 * 2.0 * 200.0)), "D{}", i + 1);
+        }
+        assert_eq!(host.shared_hits, 2 * 198, "two columns, kept from their second read");
+        // The criteria column was indexed once, at its second use, and the index kept.
+        assert_eq!(host.criteria_indexes.len(), 1);
+        assert!(host.criteria_indexes.values().all(|(_, index)| index.is_some()));
+    }
+
+    /// Two hundred exact MATCHes into one 300-row key column: the column is indexed once and
+    /// each MATCH finds its key there, as a scan would.
+    #[test]
+    fn exact_lookups_share_one_index_of_a_key_column() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 300u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::text(format!("Key {}", r % 150))));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 2))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let text = format!("=MATCH(\"KEY {}\",A1:A{rows},0)", i % 160);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            let want = if i % 160 < 150 { Value::Number((i % 160 + 1) as f64) } else { Value::Error(gridcraft_core::CellError::NA) };
+            assert_eq!(host.results.get(k), Some(&want), "C{}", i + 1);
+        }
+        assert_eq!(host.lookup_indexes.len(), 1);
+    }
+
+    /// Two hundred two-criteria SUMIFS over the same 2,000-row columns: one index of both criteria
+    /// columns together answers each, with the sums a scan gives.
+    #[test]
+    fn multi_criteria_sums_share_one_index_of_their_columns() {
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let rows = 2_000u32;
+        let sh = wb.sheet_mut(0).unwrap();
+        for r in 0..rows {
+            sh.cells.set(CellRef::new(r, 0), Cell::value(Value::Number(f64::from(r % 10))));
+            sh.cells.set(CellRef::new(r, 1), Cell::value(Value::text(if r % 4 == 0 { "Wages" } else { "Bonus" })));
+            sh.cells.set(CellRef::new(r, 2), Cell::value(Value::Number(f64::from(r))));
+        }
+        let readers: Vec<Key> = (0..200u32).map(|i| (0, CellRef::new(i, 4))).collect();
+        for (i, k) in readers.iter().enumerate() {
+            let kind = if i % 2 == 0 { "wages" } else { "BONUS" };
+            let text = format!("=SUMIFS(C1:C{rows},A1:A{rows},{},B1:B{rows},\"{kind}\")", i % 10);
+            wb.sheet_mut(0).unwrap().cells.set(k.1, Cell::formula(Formula::new(&text)));
+            exprs.insert(*k, std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        for k in &readers {
+            host.calculate(*k);
+        }
+        for (i, k) in readers.iter().enumerate() {
+            let want: u32 = (0..rows).filter(|r| r % 10 == (i % 10) as u32 && (r % 4 == 0) == (i % 2 == 0)).sum();
+            assert_eq!(host.results.get(k), Some(&Value::Number(f64::from(want))), "E{}", i + 1);
+        }
+        assert_eq!(host.multi_indexes.len(), 1);
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the

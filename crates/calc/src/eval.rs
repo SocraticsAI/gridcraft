@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: a recalculation reads each large block once (`Host::range_array`), indexes criteria and lookup blocks (`Host::criteria_index`, `Host::lookup_index`) and parses each defined name once (`Host::defined_name`). See MODIFICATIONS.md.
 //! The formula evaluator.
 //!
 //! Expressions evaluate to [`Ev`]: a value, a reference (one or more areas, kept unresolved so
@@ -7,7 +8,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
-use gridcraft_formula::{BinOp, Expr, Reference, SheetSel, StructItem, StructRef, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
 use gridcraft_functions::{Arg, Ctx};
 use gridcraft_model::Workbook;
 
@@ -21,7 +22,7 @@ mod special;
 use array::map_unary;
 pub use array::{binary_values, zip2};
 pub use format::r1c1_to_a1;
-pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, resized_sum_range};
+pub use special::{NameAreas, SPECIAL_FUNCTIONS, is_known_function, precedents, precedents_with, resized_sum_range};
 
 /// Largest array a reference may expand to.
 pub const MAX_CELLS: u64 = 16_000_000;
@@ -97,6 +98,28 @@ pub(crate) fn stack_position() -> usize {
     std::hint::black_box(&marker) as *const u8 as usize
 }
 
+/// A defined name as the evaluator uses it (see [`Host::defined_name`]).
+#[derive(Clone, Debug)]
+pub struct NameDef {
+    /// The definition parsed, and whether it has relative references (they move with the cell
+    /// using it); `None` when it doesn't parse.
+    pub expr: Option<(Arc<Expr>, bool)>,
+    /// `None` = workbook scope; otherwise the sheet index.
+    pub scope: Option<usize>,
+    /// The definition's length: the work charged for each use.
+    pub len: usize,
+}
+
+impl NameDef {
+    pub fn of(def: &gridcraft_model::DefinedName) -> NameDef {
+        let expr = gridcraft_formula::parse_name(&def.formula).ok().map(|e| {
+            let relative = gridcraft_formula::adjust::has_relative_refs(&e);
+            (Arc::new(e), relative)
+        });
+        NameDef { expr, scope: def.scope, len: def.formula.len() }
+    }
+}
+
 /// What the evaluator needs from its surroundings.
 pub trait Host {
     fn workbook(&self) -> &Workbook;
@@ -113,6 +136,36 @@ pub trait Host {
     /// Values of a block, row-major. Hosts can override with a sparse fast path.
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         range.iter().map(|c| self.cell_value(sheet, c)).collect()
+    }
+    /// A block's values as an array of its shape (`#VALUE!` if it can't be one), as a formula
+    /// reading the block as a whole gets them. A host that keeps the workbook unchanged while
+    /// evaluating can hand the formulas reading the same large block one shared array.
+    fn range_array(&mut self, sheet: usize, range: RangeRef) -> Value {
+        let (h, w) = (range.height() as usize, range.width() as usize);
+        let data = self.range_values(sheet, range);
+        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+    }
+    /// The defined name `bare` visible from sheet `scope_sheet` (sheet scope first, then workbook
+    /// scope), parsed. Hosts that keep the workbook unchanged while evaluating can parse each name
+    /// once.
+    fn defined_name(&mut self, bare: &str, scope_sheet: usize) -> Option<NameDef> {
+        self.workbook().name(bare, scope_sheet).map(NameDef::of)
+    }
+    /// An index of a criteria block's cells (see [`Ctx::criteria_index`]), when the host keeps one
+    /// for `values`. Hosts that share block arrays among formulas can index the ones that many
+    /// criteria functions read.
+    fn criteria_index(&mut self, _values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
+        None
+    }
+    /// An index of several criteria blocks together (see [`Ctx::multi_criteria_index`]), when the
+    /// host keeps one for those arrays.
+    fn multi_criteria_index(&mut self, _blocks: &[Arc<Array>]) -> Option<Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        None
+    }
+    /// An index of an array's first column or row for the exact lookups (see
+    /// [`Ctx::lookup_index`]), when the host keeps one for `values`.
+    fn lookup_index(&mut self, _values: &Arc<Array>, _axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
+        None
     }
     /// The sheet's used range (`Sheet::used_range`, which walks every stored row). Hosts that
     /// keep the workbook unchanged while evaluating can remember it.
@@ -183,6 +236,15 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn random(&mut self) -> f64 {
         self.ev.host.random()
+    }
+    fn criteria_index(&mut self, values: &Arc<Array>) -> Option<Arc<gridcraft_functions::CriteriaIndex>> {
+        self.ev.host.criteria_index(values)
+    }
+    fn lookup_index(&mut self, values: &Arc<Array>, axis: gridcraft_functions::LookupAxis) -> Option<Arc<gridcraft_functions::LookupIndex>> {
+        self.ev.host.lookup_index(values, axis)
+    }
+    fn multi_criteria_index(&mut self, blocks: &[Arc<Array>]) -> Option<Arc<gridcraft_functions::MultiCriteriaIndex>> {
+        self.ev.host.multi_criteria_index(blocks)
     }
     /// Excel's "formula as criteria": the formula is written for the first record, so its relative
     /// references move down to `record`'s row, and the database's labels name its fields.
@@ -290,6 +352,34 @@ impl<'h> Evaluator<'h> {
 
     /// Evaluates to a value (references are dereferenced; multi-cell → array).
     pub fn value(&mut self, e: &Expr) -> Value {
+        // A reference to one cell, the commonest operand, is read without building its list of
+        // areas: the same checks `eval` makes for the node, then the cell as `deref` reads it.
+        if let Expr::Ref(Reference { sheet, kind: RefKind::Cell(a) }) = e
+            && !matches!(sheet, SheetSel::Span(..))
+        {
+            let here = stack_position();
+            if self.depth == 0 {
+                self.stack_top = self.host.stack_top().unwrap_or(here);
+            }
+            if self.stack_top.abs_diff(here) > STACK_BUDGET {
+                self.host.stack_exhausted();
+                return Value::Error(CellError::Num);
+            }
+            if !self.spend(1) {
+                return Value::Error(CellError::Calc);
+            }
+            if self.depth + 1 > MAX_DEPTH {
+                return Value::Error(CellError::Num);
+            }
+            let sheet = match sheet {
+                SheetSel::Named(n) => match self.host.workbook().sheet_index(n) {
+                    Some(i) => i,
+                    None => return Value::Error(CellError::Ref),
+                },
+                _ => self.sheet,
+            };
+            return self.host.cell_value(sheet, a.cell());
+        }
         let ev = self.eval(e);
         self.deref(ev)
     }
@@ -343,8 +433,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
-        Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
+        self.host.range_array(a.sheet, range)
     }
 
     /// The block that reading `a` gives: `a` itself, or when it is large (or runs to the sheet's
@@ -450,43 +539,44 @@ impl<'h> Evaluator<'h> {
         if let Some((_, v)) = self.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)) {
             return v.clone();
         }
-        let wb = self.host.workbook();
         // Sheet-qualified `Sheet1!Name`. The parser stores the sheet unquoted, so it is used as
         // is (`' Sales '` keeps its spaces) and split at the last `!` (`'a!b'!Name`).
         let (scope_sheet, bare) = match n.rsplit_once('!') {
-            Some((s, b)) => match wb.sheet_index(s) {
+            Some((s, b)) => match self.host.workbook().sheet_index(s) {
                 Some(i) => (i, b),
                 None => return err(CellError::Name),
             },
             None => (self.sheet, n),
         };
-        if let Some(def) = wb.name(bare, scope_sheet) {
-            let text = def.formula.clone();
+        if let Some(def) = self.host.defined_name(bare, scope_sheet) {
             let scope = def.scope.unwrap_or(self.sheet);
-            // Each use parses and evaluates the definition again: names that each use the one
-            // before twice double the work per name, so it is charged.
-            if !self.spend(text.len() as u64) {
+            // Each use evaluates the definition again: names that each use the one before twice
+            // double the work per name, so it is charged.
+            if !self.spend(def.len as u64) {
                 return err(CellError::Calc);
             }
-            return match gridcraft_formula::parse_name(&text) {
-                Ok(expr) => {
+            return match def.expr {
+                Some((expr, relative)) => {
                     // Relative references in a name are relative to A1: used here, they move by
                     // this cell's offset from it.
-                    let expr = if gridcraft_formula::adjust::has_relative_refs(&expr) {
-                        gridcraft_formula::adjust::shift_relative_wrapping(expr, self.at.row as i64, self.at.col as i64)
+                    let shifted;
+                    let expr: &Expr = if relative {
+                        shifted = gridcraft_formula::adjust::shift_relative_wrapping((*expr).clone(), self.at.row as i64, self.at.col as i64);
+                        &shifted
                     } else {
-                        expr
+                        &expr
                     };
                     let saved = self.sheet;
                     // Unqualified references in a name refer to the scope sheet.
                     self.sheet = scope;
-                    let r = self.eval(&expr);
+                    let r = self.eval(expr);
                     self.sheet = saved;
                     r
                 }
-                Err(_) => err(CellError::Name),
+                None => err(CellError::Name),
             };
         }
+        let wb = self.host.workbook();
         // A table name alone means its data body.
         if let Some((si, ti)) = wb.table(bare)
             && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))

@@ -1,3 +1,4 @@
+// Modified by Socratics, 2026: defined names with fixed references are static precedents, and a recalculation reads each large block once. See MODIFICATIONS.md.
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 
@@ -2895,4 +2896,176 @@ fn computed_criterion_that_reenters_itself_is_not_met() {
     t.set("N47", "=DCOUNT($F$2:$G$7,\"age\",$N$46:$N$47)>0");
     t.set("B60", "=DCOUNT($F$2:$G$7,\"age\",N46:N47)");
     assert_eq!(t.num("B60"), 0.0);
+}
+
+// Defined names with fixed references are static precedents (Socratics, see MODIFICATIONS.md).
+
+fn define(t: &mut T, name: &str, scope: Option<usize>, formula: &str, hidden: bool) {
+    t.wb.names.push(gridcraft_model::DefinedName { name: name.into(), scope, formula: formula.into(), comment: String::new(), hidden });
+}
+
+/// Formulas evaluated when `at`, a cell no formula reads by reference, is typed into.
+fn evaluated_by_unrelated_edit(t: &mut T, at: &str) -> usize {
+    t.set(at, "123");
+    t.calc.last_recalc_cells
+}
+
+#[test]
+fn a_name_with_fixed_references_recalculates_only_when_its_cells_change() {
+    let mut t = T::new();
+    define(&mut t, "Rate", None, "Sheet1!$A$1", false);
+    define(&mut t, "Amounts", None, "Sheet1!$B$1:$B$3", false);
+    define(&mut t, "Tax", None, "0.25", false);
+    for (at, v) in [("A1", "2"), ("B1", "1"), ("B2", "2"), ("B3", "3")] {
+        t.set(at, v);
+    }
+    t.set("D1", "=Rate*10");
+    t.set("D2", "=SUM(Amounts)*Tax");
+    t.set("D3", "=INDEX(Amounts,MATCH(3,Amounts,0))+D1");
+    assert_eq!((t.num("D1"), t.num("D2"), t.num("D3")), (20.0, 1.5, 23.0));
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 0, "no formula reads Z99");
+    t.set("A1", "3");
+    assert_eq!((t.num("D1"), t.num("D3")), (30.0, 33.0));
+    assert_eq!(t.calc.last_recalc_cells, 2, "D1 and D3, which reads it; not D2");
+    t.set("B2", "20");
+    assert_eq!((t.num("D2"), t.num("D3")), (6.0, 33.0));
+    assert_eq!(t.calc.last_recalc_cells, 2, "D2 and D3");
+}
+
+#[test]
+fn names_through_names_sheets_and_scopes_are_followed() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(4.0));
+    // Inner → a cell on Data; Outer → Inner; Local → Data's own A1 (its unqualified reference is
+    // on its scope sheet), used from Sheet1 as `Data!Local`.
+    define(&mut t, "Inner", None, "Data!$A$1", false);
+    define(&mut t, "Outer", None, "Inner*2", false);
+    define(&mut t, "Local", Some(1), "$A$1", false);
+    t.calc.rebuild(&t.wb);
+    t.set("A1", "=Outer+1");
+    t.set("A2", "=Data!Local*3");
+    assert_eq!((t.num("A1"), t.num("A2")), (9.0, 12.0));
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 0);
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(10.0));
+    t.calc.cells_changed(&mut t.wb, &[(1, c("A1"))]);
+    assert_eq!((t.num("A1"), t.num("A2")), (21.0, 30.0));
+}
+
+#[test]
+fn names_that_can_move_stay_dynamic() {
+    // Each formula is recalculated after any edit, as every formula using a name was before.
+    let cases = [
+        ("Rel", "Sheet1!B1", false, "=Rel"),               // relative: moves with the cell using it
+        ("Off", "OFFSET(Sheet1!$B$1,0,0)", false, "=Off"), // dynamic definition
+        ("Hid", "Sheet1!$B$1", true, "=Hid"),              // hidden: the workbook's own data
+        ("Loop", "Loop+1", false, "=Loop"),                // defined through itself
+    ];
+    for (name, formula, hidden, input) in cases {
+        let mut t = T::new();
+        define(&mut t, name, None, formula, hidden);
+        t.set("A5", input);
+        assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 1, "{name} = {formula}");
+    }
+    // A LET parameter isn't a defined name.
+    let mut t = T::new();
+    t.set("A5", "=LET(x,2,x*3)");
+    assert_eq!(t.num("A5"), 6.0);
+    assert_eq!(evaluated_by_unrelated_edit(&mut t, "Z99"), 1);
+}
+
+#[test]
+fn a_redefined_name_is_followed_after_a_rebuild() {
+    // Defining or editing a name is a structural edit: the graph is rebuilt and every formula
+    // recalculated, then the formula reads the name's new cells only.
+    let mut t = T::new();
+    define(&mut t, "Rate", None, "Sheet1!$A$1", false);
+    t.set("A1", "2");
+    t.set("A2", "5");
+    t.set("D1", "=Rate*10");
+    assert_eq!(t.num("D1"), 20.0);
+    t.wb.names[0].formula = "Sheet1!$A$2".into();
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("D1"), 50.0);
+    t.set("A1", "7");
+    assert_eq!((t.num("D1"), t.calc.last_recalc_cells), (50.0, 0));
+    t.set("A2", "6");
+    assert_eq!(t.num("D1"), 60.0);
+}
+
+// A recalculation reads each large block once (Socratics, see MODIFICATIONS.md).
+
+#[test]
+fn shared_block_reads_see_spills_and_circular_references_as_before() {
+    let mut t = T::new();
+    let rows = 2_000;
+    // D1 reads E's block before E1 (later in row-major order) spills into it; G1 reads it after.
+    t.set("D1", &format!("=SUMIFS(E1:E{rows},E1:E{rows},\">0\")"));
+    t.set("G1", &format!("=SUMIFS(E1:E{rows},E1:E{rows},\">0\")"));
+    t.set("E1", &format!("=SEQUENCE({rows})"));
+    t.calc.recalc_all(&mut t.wb);
+    let total = f64::from(rows * (rows + 1) / 2);
+    assert_eq!((t.num("D1"), t.num("G1")), (total, total));
+    // I5 reads the block it is in, which holds I6, which reads I5: a circular reference met
+    // inside the block. J1, calculated first, reads the same block, and K1 after it.
+    for r in 1..=rows {
+        t.set(&format!("I{r}"), "1");
+    }
+    t.set("I5", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.set("I6", "=I5");
+    t.set("J1", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.set("K1", &format!("=COUNTIFS(I1:I{rows},\">0\")"));
+    t.calc.recalc_all(&mut t.wb);
+    // The values the engine gave before blocks were shared.
+    let counts = |t: &T| (t.get("I5"), t.get("I6"), t.num("J1"), t.num("K1"));
+    let circ = Value::Error(CellError::Circ);
+    assert_eq!(counts(&t), (Value::Number(1998.0), circ.clone(), 1999.0, 1999.0));
+    // An edit recalculates the readers with the new value.
+    t.set("I7", "0");
+    assert_eq!(counts(&t), (Value::Number(1997.0), circ, 1998.0, 1998.0));
+}
+
+/// The same name written on two sheets, each with its own sheet-scoped definition, and a workbook
+/// one used through it: the caches of a rebuild and of a pass keep them apart.
+#[test]
+fn same_named_sheet_names_stay_apart_in_one_rebuild_and_pass() {
+    let mut t = T::new();
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    define(&mut t, "Local", Some(0), "Sheet1!$A$1", false);
+    define(&mut t, "Local", Some(1), "Data!$A$1", false);
+    define(&mut t, "Twice", None, "Local*2", false);
+    t.set("A1", "3");
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(5.0));
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=Local+Twice")));
+    t.wb.sheet_mut(1).unwrap().cells.set(c("B1"), Cell::formula(Formula::new("=Local+Twice")));
+    t.calc.recalc_all(&mut t.wb);
+    let data = |t: &T| t.wb.sheet(1).unwrap().value(c("B1"));
+    assert_eq!((t.num("B1"), data(&t)), (9.0, Value::Number(15.0)));
+    t.set("A1", "4");
+    assert_eq!((t.num("B1"), data(&t)), (12.0, Value::Number(15.0)));
+    t.wb.sheet_mut(1).unwrap().set_value(c("A1"), Value::Number(6.0));
+    t.calc.cells_changed(&mut t.wb, &[(1, c("A1"))]);
+    assert_eq!((t.num("B1"), data(&t)), (12.0, Value::Number(18.0)));
+}
+
+/// A criteria function read first in the pass meets a running balance far deeper than the nesting
+/// limit through the column it reads: every cell comes out as calculated in order, none `#CIRC!`.
+#[test]
+fn a_block_read_through_a_long_chain_gets_every_value() {
+    let mut t = T::new();
+    let rows = 2_000u32;
+    // A1 reads C's block first (row-major order); C reads the running balance in B.
+    t.wb.sheet_mut(0).unwrap().cells.set(c("A1"), Cell::formula(Formula::new(&format!("=SUMIFS(C2:C{0},C2:C{0},\">0\")", rows + 1))));
+    // The balance runs up the column (each row reads the one below), against the order cells are
+    // read in, so reading C2 goes the whole chain deep.
+    for r in 2..=rows + 1 {
+        let b = if r == rows + 1 { "=1".to_string() } else { format!("=B{}+1", r + 1) };
+        t.wb.sheet_mut(0).unwrap().cells.set(c(&format!("B{r}")), Cell::formula(Formula::new(&b)));
+        t.wb.sheet_mut(0).unwrap().cells.set(c(&format!("C{r}")), Cell::formula(Formula::new(&format!("=B{r}*2"))));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    for r in 2..=rows + 1 {
+        assert_eq!(t.get(&format!("C{r}")), Value::Number(f64::from(2 * (rows + 2 - r))), "C{r}");
+    }
+    assert_eq!(t.num("A1"), f64::from(rows * (rows + 1)));
 }
