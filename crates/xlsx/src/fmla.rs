@@ -345,6 +345,44 @@ mod tests {
         assert!(checked > gridcraft_functions::all().len() * 10, "only {checked} formulas parsed");
     }
 
+    /// The reader keeps the tree it parsed from the file instead of parsing its own printed text
+    /// again (Socratics, see MODIFICATIONS.md): that is the same only while the printed text parses
+    /// back to that tree. Check it for each file spelling and every registered function as written.
+    #[test]
+    fn the_tree_read_from_a_file_is_what_its_text_parses_to() {
+        let same = |file: &str| {
+            let (text, tree) = from_file_parsed(file);
+            assert_eq!(gridcraft_formula::parse(&text).ok(), tree, "{file} read as {text}");
+        };
+        for file in [
+            "_xlfn.SINGLE(A1:A3)*2",
+            "SUM(_xlfn.SINGLE(A1:A3)*B1:B3)",
+            "_xlfn.SINGLE(A1:A3*2)",
+            "-_xlfn.SINGLE(Sheet1!$A$1:$A$3)^2",
+            "SUM(_xlfn.ANCHORARRAY(Sheet1!$D$1))+_xlfn.ANCHORARRAY(B2)",
+            "SUM(_xlfn._TRO_TRAILING(A1:E10))+_xlfn._TRO_ALL($A:$B)",
+            "SUM(_xlfn.TRIMRANGE(A1:E10,2,2))",
+            "_xlfn.LET(_xlpm.x,1,_xlpm.x+1)",
+            "_xlfn.LAMBDA(_xlpm.a,_xlpm.a*2)(3)",
+            "Sales[[#This Row],Units]*[[#This Row],Price]",
+            "_xlfn._xlws.FILTER(A1:A3,B1:B3)",
+            "_xlfn.NETWORKDAYS.INTL(A1,B1,1)",
+            "'My Sheet'!A1+Sheet1:Sheet3!B2",
+        ] {
+            same(file);
+        }
+        for spec in gridcraft_functions::all() {
+            let n = spec.min_args.max(1).min(spec.max_args).min(4);
+            let args = ["A1", "B2:C3", "1", "\"x\""].get(..n).unwrap_or_default().join(",");
+            for shape in ["{}", "-{}%", "SUM({},@A1:A2)", "LET(x,{},x)+B1#"] {
+                let f = Formula::new(&shape.replace("{}", &format!("{}({args})", spec.name)));
+                if f.expr.is_some() {
+                    same(&to_file(&f));
+                }
+            }
+        }
+    }
+
     /// NETWORKDAYS.INTL and WORKDAY.INTL are in the file format's own function list: saved without
     /// `_xlfn.` (LibreOffice gives #NAME? for the prefixed spelling), and the prefixed spelling of a
     /// file written by an older version still reads (#3517, #2775).
