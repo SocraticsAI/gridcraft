@@ -103,7 +103,7 @@ carries a notice on its first line.
    field on `Chrome`, so a struct literal built without `..Chrome::default()` needs it. Files: `crates/ui-egui`
    (`src/{formula_bar,services}.rs`, the new `tests/formula_bar_selection.rs`). Not proposed upstream.
 
-5. **Defined names with fixed references are static precedents** (2026). A formula that used any defined name was
+6. **Defined names with fixed references are static precedents** (2026). A formula that used any defined name was
    taken as dynamic, like one using INDIRECT or OFFSET, and so recalculated, with everything that reads it, after
    every edit anywhere in the workbook: on a model whose formulas mostly read names (a 50,000-formula databook,
    74% of them) every edit recalculated nearly everything (about 11 s). `precedents` now resolves a name whose
@@ -116,7 +116,7 @@ carries a notice on its first line.
    redo do. Files: `crates/calc` (`src/eval/special.rs`, `src/tests.rs`), `crates/engine` (`tests/it/main.rs`,
    the new `tests/it/static_names.rs`). Meant for upstream.
 
-6. **Faster criteria functions over large blocks** (2026). On the same databook, 1,887 SUMIFS over the same
+7. **Faster criteria functions over large blocks** (2026). On the same databook, 1,887 SUMIFS over the same
    11,679-row columns took about 80% of a full recalculation. Two changes, which give the same values: a text
    criterion (COUNTIF, SUMIFS, DCOUNT…) tokenizes and lower-cases its pattern once, and matches a cell without
    copying it (a pattern without wildcards is compared character by character); and the formulas of one
@@ -127,7 +127,7 @@ carries a notice on its first line.
    11.5 s to 0.7 s. Files: `crates/functions` (`src/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
    `src/recalc/pass_host.rs`, `src/tests.rs`). Meant for upstream.
 
-7. **An index for `=` criteria over shared blocks** (2026). A model with 38,463 SUMIFS, each testing three criteria
+8. **An index for `=` criteria over shared blocks** (2026). A model with 38,463 SUMIFS, each testing three criteria
    on every one of 58,646 payroll rows, still took 32 s to recalculate. `CriteriaIndex` files a block's cells by
    what an equality criterion compares them by: a number by its rounding to 15 significant digits (as
    `compare_numbers` decides `=`), text by its lower-cased characters, and text that reads as a number under that
@@ -135,12 +135,12 @@ carries a notice on its first line.
    text there when the host offers an index (`Ctx::criteria_index`), take the shortest list of positions and test
    only those against their other criteria, in the original order, so sums are added in the same order as before.
    Wildcards, comparisons, blanks, booleans, errors and a block holding NaN are matched cell by cell. `PassHost`
-   indexes only a block array it shares among formulas (change 6), at the second request, and keeps the array with
+   indexes only a block array it shares among formulas (change 7), at the second request, and keeps the array with
    its index for the pass. That model now recalculates in 1.6 s. Files: `crates/functions` (`src/lib.rs`,
    `src/criteria.rs`, `src/math/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
    `src/recalc/pass_host.rs`). Meant for upstream.
 
-8. **ASCII text compared byte by byte; smaller blocks shared from their second read** (2026). `compare_text`
+9. **ASCII text compared byte by byte; smaller blocks shared from their second read** (2026). `compare_text`
    (lookups, sorting, `=` on text) compares ASCII text by its ASCII-lower-cased bytes, which orders it exactly as
    the general comparison does (ASCII has nothing for its first two levels to tell apart). And a recalculation
    pass now shares a block of 64 or more cells from its second read, rather than one of 1,024 or more from its first:
@@ -149,7 +149,7 @@ carries a notice on its first line.
    full recalculation went from 0.58 s to 0.31 s. Files: `crates/core` (`src/value.rs`), `crates/calc`
    (`src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
 
-9. **Each defined name found and parsed once per recalculation and per graph rebuild** (2026). The evaluator looked
+10. **Each defined name found and parsed once per recalculation and per graph rebuild** (2026). The evaluator looked
    up a name in the workbook's list and parsed its definition at every use (twice per row of an 11,679-row
    INDEX/MATCH block), and rebuilding the graph resolved a name's cells for every formula using it. A pass now
    asks its host for a name (`Host::defined_name`, `NameDef`), and `PassHost` keeps what it found for the pass;
@@ -159,7 +159,7 @@ carries a notice on its first line.
    0.31 s. Files: `crates/calc` (`src/eval.rs`, `src/eval/special.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`,
    `src/tests.rs`). Meant for upstream.
 
-10. **An index for exact lookups over shared blocks** (2026). On the databook, 35,000 `MATCH($A2,Map_Key,0)` copied
+11. **An index for exact lookups over shared blocks** (2026). On the databook, 35,000 `MATCH($A2,Map_Key,0)` copied
     their 229 keys and compared text with each in turn. `LookupIndex` files an array's first column or row by what
     an exact lookup compares (a number exactly, text by its lower-cased characters, booleans, errors, blanks), with
     each key's first and last position. MATCH with type 0, VLOOKUP and HLOOKUP with FALSE, and XMATCH and XLOOKUP
@@ -169,15 +169,15 @@ carries a notice on its first line.
     request. The databook's full recalculation went from 0.23 s to 0.12 s. Files: `crates/functions` (`src/lib.rs`,
     `src/lookup.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`, `src/recalc/pass_host.rs`). Meant for upstream.
 
-11. **No block is read while a suspension unwinds** (2026). A formula needed more than `MAX_NESTED` levels deep
+12. **No block is read while a suspension unwinds** (2026). A formula needed more than `MAX_NESTED` levels deep
     suspends the evaluations in progress, and what they evaluate while unwinding is thrown away. A criteria
     function reading a column of running balances (18,177 rows, each reading the one before) suspended at every
     `MAX_NESTED` levels of the chain, and while unwinding still read its other criteria columns, 18,177 cells each,
     for nothing. `PassHost::range_array` now reads nothing while unwinding. Also, criteria keep their index key
     once worked out, and whole numbers under 10^15 are keyed without the text round trip. Files: `crates/calc`
     (`src/recalc/pass_host.rs`), `crates/functions` (`src/criteria.rs`). Meant for upstream.
-12. **One lookup for an `*IFS` function whose criteria are all `=`** (2026). With an index per criteria block (change
-    7), each SUMIFS still tested the cells one criterion picked out against its other criteria, and parsed its
+13. **One lookup for an `*IFS` function whose criteria are all `=`** (2026). With an index per criteria block (change
+    8), each SUMIFS still tested the cells one criterion picked out against its other criteria, and parsed its
     criteria texts again on every call (reading text as a number or date first). `MultiCriteriaIndex` files the
     positions of up to four blocks of one shape by the keys of their cells together (each distinct key numbered
     once, each distinct text keyed once), so the positions where every criterion holds are one lookup;
@@ -187,7 +187,7 @@ carries a notice on its first line.
     model's full recalculation went from 1.0 s to 0.4 s. Files: `crates/functions` (`src/lib.rs`,
     `src/criteria.rs`, `src/math/criteria.rs`), `crates/calc` (`src/eval.rs`, `src/recalc.rs`,
     `src/recalc/pass_host.rs`). Meant for upstream.
-13. **A one-cell reference read directly; a formula parsed once as a file is read** (2026). Evaluating `=J7` or an
+14. **A one-cell reference read directly; a formula parsed once as a file is read** (2026). Evaluating `=J7` or an
     operand like `G15` built a list of areas (two allocations) before reading the cell; `Evaluator::value` now
     reads a one-cell reference on the formula's sheet or a named one directly, after the same stack, work and
     depth checks `eval` makes. The `.xlsx` reader parsed and printed every formula's text, then parsed and printed
