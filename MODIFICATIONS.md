@@ -113,7 +113,11 @@ carries a notice on its first line.
    through itself and a name that isn't defined (a LET or LAMBDA parameter, a table) keep the formula dynamic.
    Every edit that changes what a name refers to (defining, editing and deleting it; inserting and deleting
    lines, a cut-move and renaming a sheet, which rewrite it) is structural and rebuilds the graph, as undo and
-   redo do. Files: `crates/calc` (`src/eval/special.rs`, `src/tests.rs`), `crates/engine` (`tests/it/main.rs`,
+   redo do; and a command that changes a visible name without saying it is structural rebuilds it too
+   (`cmd::commit`), so a new command can't leave formulas on a name's old cells. One node budget
+   (`MAX_PRECEDENT_NODES`) covers a formula and the name definitions it goes through, so names that each use
+   the next many times end as dynamic instead of multiplying the work. Files: `crates/calc`
+   (`src/eval/special.rs`, `src/tests.rs`), `crates/engine` (`src/cmd.rs`, `src/tests.rs`, `tests/it/main.rs`,
    the new `tests/it/static_names.rs`). Meant for upstream.
 
 7. **Faster criteria functions over large blocks** (2026). On the same databook, 1,887 SUMIFS over the same

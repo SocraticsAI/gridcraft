@@ -3470,3 +3470,22 @@ fn a_block_read_through_a_long_chain_gets_every_value() {
     }
     assert_eq!(t.num("A1"), f64::from(rows * (rows + 1)));
 }
+
+#[test]
+fn names_that_each_use_the_next_many_times_stay_bounded_and_dynamic() {
+    // Step1..Step8 each use the next ten times, so following every use would visit 10^8 definitions.
+    // The node budget covers the definitions too, so this ends: the formula is taken as dynamic
+    // and is still right.
+    let mut t = T::new();
+    t.set("A1", "1");
+    for k in 1..=8 {
+        let next = vec![format!("Step{}", k + 1); 10].join("+");
+        define(&mut t, &format!("Step{k}"), None, &next, false);
+    }
+    define(&mut t, "Step9", None, "Sheet1!$A$1", false);
+    t.calc.rebuild(&t.wb);
+    t.set("B1", "=Step7");
+    t.set("C1", "=Step1");
+    assert_eq!(t.num("B1"), 100.0);
+    assert!(evaluated_by_unrelated_edit(&mut t, "Z99") >= 1, "Step1 is too deep to follow: C1 is dynamic");
+}

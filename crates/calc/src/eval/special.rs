@@ -28,7 +28,8 @@ pub fn resized_sum_range(sum: RangeRef, height: u32, width: u32) -> RangeRef {
     RangeRef::new(sum.start, CellRef::new(row, col))
 }
 
-/// Most expression nodes [`precedents`] visits before giving up and marking the formula dynamic.
+/// Most expression nodes [`precedents`] visits before giving up and marking the formula dynamic,
+/// counting the nodes of the name definitions it goes through.
 const MAX_PRECEDENT_NODES: usize = 1_000_000;
 
 /// Collects the static references of an expression with their sheets resolved; `dynamic` is
@@ -46,13 +47,19 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
 /// [`precedents`], resolving each name through `names`: one `NameAreas` for every formula of a
 /// workbook that doesn't change meanwhile (rebuilding the graph) finds and parses each name once.
 pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameAreas) -> (Vec<Area>, bool) {
+    names.nodes_left = MAX_PRECEDENT_NODES;
     precedents_at(wb, sheet, e, 0, names)
 }
 
 /// The cells defined names read ([`name_areas`]), by the sheet using the name and the name as
 /// written, for formulas of one unchanged workbook.
 #[derive(Default)]
-pub struct NameAreas(std::collections::HashMap<usize, std::collections::HashMap<String, Option<Vec<Area>>>>);
+pub struct NameAreas {
+    by_sheet: std::collections::HashMap<usize, std::collections::HashMap<String, Option<Vec<Area>>>>,
+    /// Nodes the current formula may still visit, its names' definitions included: names that
+    /// each use the next many times can't multiply the work past [`MAX_PRECEDENT_NODES`].
+    nodes_left: usize,
+}
 
 fn precedents_at(wb: &Workbook, sheet: usize, e: &Expr, depth: usize, names: &mut NameAreas) -> (Vec<Area>, bool) {
     let mut c = Precedents { wb, sheet, depth, names, out: Vec::new(), dynamic: false, boxes: Vec::new() };
@@ -80,11 +87,11 @@ fn name_areas(wb: &Workbook, sheet: usize, n: &str, depth: usize, names: &mut Na
     // Only a formula's own names are kept: one reached through other names may be cut off by
     // the depth limit, where used directly it isn't.
     if depth == 0 {
-        if let Some(found) = names.0.get(&sheet).and_then(|m| m.get(n)) {
+        if let Some(found) = names.by_sheet.get(&sheet).and_then(|m| m.get(n)) {
             return found.clone();
         }
         let found = resolve_name(wb, sheet, n, depth, names);
-        names.0.entry(sheet).or_default().insert(n.to_string(), found.clone());
+        names.by_sheet.entry(sheet).or_default().insert(n.to_string(), found.clone());
         return found;
     }
     resolve_name(wb, sheet, n, depth, names)
@@ -173,7 +180,6 @@ impl Precedents<'_> {
     /// inside a range operator (`A1:INDEX(…)`) also grow that operator's per-sheet bounding boxes.
     fn collect(&mut self, root: &Expr) {
         let mut pending = vec![PrecedentStep::Visit(root, None)];
-        let mut nodes = 0usize;
         while let Some(step) = pending.pop() {
             let (x, boxes) = match step {
                 PrecedentStep::Visit(x, boxes) => (x, boxes),
@@ -185,11 +191,11 @@ impl Precedents<'_> {
                     continue;
                 }
             };
-            nodes = nodes.saturating_add(1);
-            if nodes > MAX_PRECEDENT_NODES {
+            if self.names.nodes_left == 0 {
                 self.dynamic = true;
                 return;
             }
+            self.names.nodes_left -= 1;
             self.visit(x, boxes, &mut pending);
         }
     }

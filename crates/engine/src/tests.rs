@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: product-name text comes from `gridcraft_core::brand`; a changed visible name rebuilds the graph. See MODIFICATIONS.md.
 use gridcraft_core::{CellRef, Value};
 use serde_json::json;
 
@@ -8489,4 +8489,27 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("selection.set", json!({"range": "C3:D3"})).unwrap();
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
+}
+
+/// Every command that edits a defined name says it is structural; one that forgets still moves the
+/// formulas reading the name, which depend on its cells (Socratics, see MODIFICATIONS.md).
+#[test]
+fn a_name_changed_by_a_command_that_is_not_structural_still_moves_its_formulas() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let set = |s: &mut Session, cell: &str, input: &str| s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    set(&mut s, "A1", "1");
+    set(&mut s, "A2", "2");
+    s.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=Sheet1!$A$1"})).unwrap();
+    set(&mut s, "B1", "=Rate*10");
+    crate::cmd::edit(&mut s, |cx| {
+        if let Some(n) = cx.wb.names.iter_mut().find(|n| n.name == "Rate") {
+            n.formula = "Sheet1!$A$2".into();
+        }
+        Ok(())
+    })
+    .unwrap();
+    set(&mut s, "A2", "5");
+    let b1 = s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("B1").unwrap());
+    assert_eq!(b1, Value::Number(50.0), "B1 follows Rate to A2");
 }

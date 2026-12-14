@@ -1,4 +1,4 @@
-// Modified by Socratics, 2026: cell source links. See MODIFICATIONS.md.
+// Modified by Socratics, 2026: cell source links; a changed visible name rebuilds the graph. See MODIFICATIONS.md.
 //! The command registry. Ids follow Excel's ribbon (`home.bold`, `insert.chart`,
 //! `data.sortAscending`) plus primitive editing commands (`cell.set`, `selection.set`).
 
@@ -457,7 +457,10 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
-    if structural || recalc_all {
+    // A formula reading a defined name depends on the name's cells, so a command that changed a
+    // visible name rebuilds the graph even if it didn't say it was structural.
+    let names_changed = !structural && !recalc_all && d.wb.names.iter().filter(|n| !n.hidden).ne(wb.names.iter().filter(|n| !n.hidden));
+    if structural || recalc_all || names_changed {
         d.calc.recalc_all(&mut wb);
     } else if !changed.is_empty() {
         d.calc.cells_changed(&mut wb, &changed);
