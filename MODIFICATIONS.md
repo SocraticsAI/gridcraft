@@ -39,7 +39,9 @@ carries a notice on its first line.
 3. **Cell source links** (2026). A sheet keeps a source link per cell (`Sheet::sources`: the file a
    hard-coded value came from and where in it), set by the host with the new commands `source.set`,
    `source.get`, `source.clear` and `source.clearAll` (every sheet, one undo step), and Clear Sources in the
-   ribbon (`edit.clearSources`). Only values take links: `source.set` refuses a formula or Python cell, a cell inside
+   ribbon (`edit.clearSources`). `source.set` takes a rectangle (`range` with one row of `links` per row) or a list
+   (`cells`: `{cell, link}`, each cell once), so links scattered over a sheet are written without naming every cell
+   between them. Only values take links: `source.set` refuses a formula or Python cell, a cell inside
    a spill range (a dynamic-array or legacy array formula's result, e.g. `A2` under `=SEQUENCE(3)` in
    `A1`), and a `file` that isn't a plain relative path inside the folder (`SourceLink::relative_path`: no
    absolute path, drive letter, UNC share or backslash, URL scheme, `.`/`..` or empty segment, or control

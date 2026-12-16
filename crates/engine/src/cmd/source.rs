@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Cell Sources",
             [],
             None,
-            "{sheet?, range: \"A1:C3\", links: [[{file, locator} | null]] (one row per range row; null removes a link; file is a relative path; a formula or Python cell, or one a formula spills into, takes none)} → {linked}",
+            "{sheet?, range: \"A1:C3\", links: [[{file, locator} | null]] (one row per range row)} or {sheet?, cells: [{cell: \"B2\", link: {file, locator} | null}] (each cell once, in any order)} → {linked} (null removes a link; file is a relative path; a formula or Python cell, or one a formula spills into, takes none)",
             has_doc,
             set_links
         ),
@@ -57,33 +57,19 @@ fn link_param(v: &Json) -> std::result::Result<Option<SourceLink>, String> {
     }
 }
 
+/// One cell's planned link: `Some` sets it, `None` removes the one there.
+type PlannedLinks = Vec<(CellRef, Option<SourceLink>)>;
+
 fn set_links(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
-    if str_param(p, "range").is_none() {
-        return Err(bad("source.set", "missing `range`"));
-    }
-    let range = target_range(s, p)?;
-    let Some(rows) = p.get("links").and_then(Json::as_array) else {
-        return Err(bad("source.set", "missing `links` (rows of links or null)"));
+    let (mut parsed, bounds) = if p.get("cells").is_some() {
+        if p.get("range").is_some() || p.get("links").is_some() {
+            return Err(bad("source.set", "give either `cells` or `range` with `links`, not both"));
+        }
+        cell_links(s, p, sheet)?
+    } else {
+        range_links(s, p)?
     };
-    if range.count() > MAX_CELLS {
-        return Err(bad("source.set", "range too large"));
-    }
-    if rows.len() != range.height() as usize {
-        return Err(bad("source.set", format!("`links` has {} rows; the range has {}", rows.len(), range.height())));
-    }
-    let mut parsed: Vec<(CellRef, Option<SourceLink>)> = Vec::with_capacity(range.count() as usize);
-    for (ri, row) in rows.iter().enumerate() {
-        let Some(row) = row.as_array() else { return Err(bad("source.set", format!("row {} of `links` is not an array", ri + 1))) };
-        if row.len() != range.width() as usize {
-            return Err(bad("source.set", format!("row {} of `links` has {} entries; the range is {} wide", ri + 1, row.len(), range.width())));
-        }
-        for (ci, v) in row.iter().enumerate() {
-            let Some(at) = range.start.offset(ri as i64, ci as i64) else { continue };
-            let link = link_param(v).map_err(|m| bad("source.set", format!("{}: {m}", at.a1())))?;
-            parsed.push((at, link));
-        }
-    }
     // A formula has no source of its own (its inputs do), and a link on one would be read as typed
     // over by any edit that rewrites its references, so only values take links. A cell a
     // dynamic-array or array formula spills into holds that formula's result, not a value of its
@@ -98,7 +84,8 @@ fn set_links(s: &mut Session, p: &Json) -> Result<Json> {
             let what = if python { "a Python cell" } else { "a formula" };
             return Err(bad("source.set", format!("{}: {what} has no source of its own; link the values it uses", at.a1())));
         }
-        let spills: Vec<(CellRef, RangeRef)> = sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&range)).map(|(a, r)| (*a, *r)).collect();
+        let spills: Vec<(CellRef, RangeRef)> =
+            bounds.map(|b| sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&b)).map(|(a, r)| (*a, *r)).collect()).unwrap_or_default();
         if !spills.is_empty()
             && let Some((at, anchor)) =
                 parsed.iter().filter(|(_, l)| l.is_some()).find_map(|(at, _)| spills.iter().find(|(_, r)| r.contains(*at)).map(|(a, _)| (*at, *a)))
@@ -129,6 +116,75 @@ fn set_links(s: &mut Session, p: &Json) -> Result<Json> {
         cx.note_sources_moved(sheet, set);
         Ok(json!({"linked": linked}))
     })
+}
+
+/// The `range` form: one row of `links` per row of the range, one entry per cell.
+fn range_links(s: &Session, p: &Json) -> Result<(PlannedLinks, Option<RangeRef>)> {
+    if str_param(p, "range").is_none() {
+        return Err(bad("source.set", "missing `range` (or `cells`)"));
+    }
+    let range = target_range(s, p)?;
+    let Some(rows) = p.get("links").and_then(Json::as_array) else {
+        return Err(bad("source.set", "missing `links` (rows of links or null)"));
+    };
+    if range.count() > MAX_CELLS {
+        return Err(bad("source.set", "range too large"));
+    }
+    if rows.len() != range.height() as usize {
+        return Err(bad("source.set", format!("`links` has {} rows; the range has {}", rows.len(), range.height())));
+    }
+    let mut parsed: PlannedLinks = Vec::with_capacity(range.count() as usize);
+    for (ri, row) in rows.iter().enumerate() {
+        let Some(row) = row.as_array() else { return Err(bad("source.set", format!("row {} of `links` is not an array", ri + 1))) };
+        if row.len() != range.width() as usize {
+            return Err(bad("source.set", format!("row {} of `links` has {} entries; the range is {} wide", ri + 1, row.len(), range.width())));
+        }
+        for (ci, v) in row.iter().enumerate() {
+            let Some(at) = range.start.offset(ri as i64, ci as i64) else { continue };
+            let link = link_param(v).map_err(|m| bad("source.set", format!("{}: {m}", at.a1())))?;
+            parsed.push((at, link));
+        }
+    }
+    Ok((parsed, Some(range)))
+}
+
+/// The `cells` form: `{cell, link}` per cell, each cell once, in any order. For links scattered over
+/// a sheet, which the `range` form could only write by naming every cell between them.
+fn cell_links(s: &Session, p: &Json, sheet: usize) -> Result<(PlannedLinks, Option<RangeRef>)> {
+    let Some(entries) = p.get("cells").and_then(Json::as_array) else {
+        return Err(bad("source.set", "`cells` is a list of {cell, link}"));
+    };
+    if entries.len() as u64 > MAX_CELLS {
+        return Err(bad("source.set", "too many cells"));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    let mut parsed: PlannedLinks = Vec::with_capacity(entries.len());
+    let mut bounds: Option<RangeRef> = None;
+    for (i, entry) in entries.iter().enumerate() {
+        if !entry.is_object() {
+            return Err(bad("source.set", format!("entry {} of `cells` is not an object", i + 1)));
+        }
+        let Some(at) = cell_param_on(s, entry, "cell", sheet)? else {
+            return Err(bad("source.set", format!("entry {} of `cells` has no `cell`", i + 1)));
+        };
+        if !seen.insert(at) {
+            return Err(bad("source.set", format!("{} is named twice in `cells`", at.a1())));
+        }
+        // Required, so a misspelt key can't remove a link: null is the way to say "no link".
+        let Some(v) = entry.get("link") else {
+            return Err(bad("source.set", format!("{}: missing `link` (null removes one)", at.a1())));
+        };
+        let link = link_param(v).map_err(|m| bad("source.set", format!("{}: {m}", at.a1())))?;
+        bounds = Some(match bounds {
+            None => RangeRef::cell(at),
+            Some(b) => RangeRef::new(
+                CellRef::new(b.start.row.min(at.row), b.start.col.min(at.col)),
+                CellRef::new(b.end.row.max(at.row), b.end.col.max(at.col)),
+            ),
+        });
+        parsed.push((at, link));
+    }
+    Ok((parsed, bounds))
 }
 
 fn get_link(s: &mut Session, p: &Json) -> Result<Json> {
@@ -391,6 +447,80 @@ mod tests {
             assert_eq!(kept.sheets[0].sources.len(), 1, "{name}: an ordinary save keeps them");
         }
         assert_eq!(locator(&s, "A1").as_deref(), Some("a1"), "the open workbook keeps its links");
+    }
+
+    #[test]
+    fn the_cells_form_links_scattered_cells_and_leaves_the_rest() {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "Z50000", "values": [[3]]})).unwrap();
+        s.execute("source.set", json!({"range": "B1", "links": [[link_json("b1")]]})).unwrap();
+        let undo_before = s.doc().unwrap().undo.len();
+        let r =
+            s.execute("source.set", json!({"cells": [{"cell": "Z50000", "link": link_json("z")}, {"cell": "A1", "link": link_json("a1")}]})).unwrap();
+        assert_eq!(r["linked"], 2);
+        assert_eq!(
+            locators(&s, &["A1", "B1", "Z50000"]),
+            [Some("a1".into()), Some("b1".into()), Some("z".into())],
+            "B1, between them, keeps its own link"
+        );
+        assert_eq!(s.doc().unwrap().undo.len(), undo_before + 1, "one undo step");
+        // null removes one; a cell on this sheet may be named with the sheet.
+        s.execute("source.set", json!({"sheet": "Sheet1", "cells": [{"cell": "Sheet1!A1", "link": null}]})).unwrap();
+        assert_eq!(locator(&s, "A1"), None);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(locator(&s, "A1").as_deref(), Some("a1"));
+        // Another sheet, by name.
+        s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+        s.execute("source.set", json!({"sheet": "Other", "cells": [{"cell": "C3", "link": link_json("c3")}]})).unwrap();
+        assert_eq!(locator_on(&s, "Other", "C3").as_deref(), Some("c3"));
+        assert_eq!(locator(&s, "C3"), None);
+        // An empty list changes nothing.
+        assert_eq!(s.execute("source.set", json!({"cells": []})).unwrap()["linked"], 0);
+    }
+
+    #[test]
+    fn the_cells_form_refuses_a_bad_entry_whole() {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "C1", "input": "=A1"})).unwrap();
+        s.execute("cell.set", json!({"cell": "E1", "input": "=SEQUENCE(1,2)"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        let a1 = json!({"cell": "A1", "link": link_json("a1")});
+        for (cells, says) in [
+            (json!([a1, {"cell": "A1", "link": link_json("again")}]), "twice"),
+            (json!([a1, {"cell": "B1"}]), "missing `link`"),
+            (json!([a1, {"cel": "B1", "link": link_json("b1")}]), "no `cell`"),
+            (json!([a1, "B1"]), "not an object"),
+            (json!([a1, {"cell": "C1", "link": link_json("c1")}]), "formula"),
+            (json!([a1, {"cell": "F1", "link": link_json("f1")}]), "spills"),
+            (json!([a1, {"cell": "B1", "link": {"file": "../x.pdf", "locator": "page:1"}}]), "relative path"),
+            (json!([a1, {"cell": "Other!B1", "link": link_json("b1")}]), "other than"),
+            (json!([a1, {"cell": "ZZZZ1", "link": link_json("b1")}]), "invalid cell"),
+        ] {
+            let err = s.execute("source.set", json!({"sheet": "Sheet1", "cells": cells})).expect_err(says).to_string();
+            assert!(err.contains(says), "{says}: {err}");
+            assert_eq!(link_count(&s, "Sheet1"), 0, "{says}: a refused batch changes nothing");
+        }
+        let both = json!({"range": "A1", "links": [[link_json("a1")]], "cells": [a1]});
+        assert!(s.execute("source.set", both).unwrap_err().to_string().contains("not both"));
+        // null on a formula or spill cell is still allowed: it removes nothing there, and the values link.
+        let r =
+            s.execute("source.set", json!({"sheet": "Sheet1", "cells": [a1, {"cell": "C1", "link": null}, {"cell": "F1", "link": null}]})).unwrap();
+        assert_eq!(r["linked"], 1);
+    }
+
+    #[test]
+    fn the_cells_form_takes_many_links_spread_over_the_sheet() {
+        let mut s = s();
+        let cells: Vec<Json> = (0..20_000u32)
+            .map(|i| json!({"cell": CellRef::new(i * 50, (i * 7) % 16_384).a1(), "link": {"file": "Cash/Statement.pdf", "locator": format!("page:{i}")}}))
+            .collect();
+        let r = s.execute("source.set", json!({"cells": cells})).unwrap();
+        assert_eq!(r["linked"], 20_000);
+        assert_eq!(link_count(&s, "Sheet1"), 20_000);
+        assert_eq!(locator(&s, &CellRef::new(19_999 * 50, (19_999 * 7) % 16_384).a1()).as_deref(), Some("page:19999"));
     }
 
     #[test]
